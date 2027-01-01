@@ -14,6 +14,7 @@ build/
 dist/
 data/*.db
 data/*.db-*
+data/*.local.json
 data/templates/*.xlsx
 sandbox/sample-run/*.db
 sandbox/sample-run/*.xlsx

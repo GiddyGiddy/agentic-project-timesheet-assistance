@@ -8,6 +8,7 @@ from src.agents.mapper_agent import map_activities, validate_entries
 from src.agents.review_agent import await_review, send_review
 from src.database.repository import Repository
 from src.graph.state import Registry, TimesheetState
+from src.integrations.git_signals import collect_commits
 from src.integrations.mcp_client import MCPClient
 
 
@@ -16,7 +17,11 @@ def build_workflow(settings: Settings, registry: Registry, repository: Repositor
     graph = StateGraph(TimesheetState)
 
     async def ingestion_node(state: TimesheetState) -> dict:
-        return await ingest(state, client, settings.timezone)
+        # Git first: a bad repository setting then fails before any Work IQ usage is billed.
+        commits = await collect_commits(
+            registry, client.call_tool, state["target_date"], settings.timezone
+        )
+        return {**await ingest(state, client, settings.timezone), "raw_commits": commits}
 
     async def mapper_node(state: TimesheetState) -> dict:
         return await map_activities(state, registry, settings)
@@ -35,6 +40,7 @@ def build_workflow(settings: Settings, registry: Registry, repository: Repositor
                 "emails": state["raw_emails"],
                 "events": state["raw_events"],
                 "chats": state["raw_chats"],
+                "commits": state.get("raw_commits", []),
             },
         )
         return {}

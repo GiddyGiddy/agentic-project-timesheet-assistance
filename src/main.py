@@ -60,6 +60,7 @@ async def graph_action(
                     "raw_emails": [],
                     "raw_events": [],
                     "raw_chats": [],
+                    "raw_commits": [],
                     "mapped_entries": [],
                     "approval_status": None,
                 },

@@ -1,3 +1,4 @@
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Literal, TypedDict
 
 import re
@@ -5,6 +6,11 @@ import re
 from openpyxl.utils import column_index_from_string
 from openpyxl.styles.numbers import is_date_format
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+REMOTE_REPOSITORY = re.compile(
+    r"(?P<host>github|gitlab):(?P<path>[\w.-]+(?:/[\w.-]+)+)(?:@(?P<branch>[^\s@]+))?"
+)
 
 
 class Project(BaseModel):
@@ -16,6 +22,24 @@ class Project(BaseModel):
     domains: list[str] = []
     channels: list[str] = []
     keywords: list[str] = []
+    repositories: list[str] = []
+
+    @field_validator("repositories")
+    @classmethod
+    def valid_repositories(cls, repositories: list[str]) -> list[str]:
+        values = [value.strip() for value in repositories if value.strip()]
+        for value in values:
+            remote = REMOTE_REPOSITORY.fullmatch(value)
+            if remote:
+                valid = remote["host"] == "gitlab" or remote["path"].count("/") == 1
+            else:
+                valid = PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute()
+            if not valid:
+                raise ValueError(
+                    "Repositories must be an absolute folder path, github:owner/repo "
+                    "or gitlab:group/project, optionally followed by @branch"
+                )
+        return values
 
 
 class ExcelLayout(BaseModel):
@@ -114,6 +138,7 @@ class Registry(BaseModel):
 
     projects: list[Project] = Field(min_length=1)
     excel: ExcelLayout
+    git_authors: list[str] = []
 
     @field_validator("projects")
     @classmethod
@@ -121,7 +146,18 @@ class Registry(BaseModel):
         codes = [project.code for project in projects]
         if len(set(codes)) != len(codes):
             raise ValueError("Project codes must be unique")
+        owners: dict[str, str] = {}
+        for project in projects:
+            for repository in project.repositories:
+                key = repository.rstrip("\\/").casefold()
+                if owners.setdefault(key, project.code) != project.code:
+                    raise ValueError("A repository can belong to only one project")
         return projects
+
+    @field_validator("git_authors")
+    @classmethod
+    def clean_authors(cls, authors: list[str]) -> list[str]:
+        return [author.strip() for author in authors if author.strip()]
 
 
 class Entry(BaseModel):
@@ -143,11 +179,20 @@ class Entry(BaseModel):
 class MappedEntries(BaseModel):
     entries: list[Entry]
 
+    @field_validator("entries", mode="before")
+    @classmethod
+    def drop_zero_hours(cls, entries: Any) -> Any:
+        # The model can list work that adds no time, such as a commit made in a meeting.
+        if not isinstance(entries, list):
+            return entries
+        return [item for item in entries if not (isinstance(item, dict) and item.get("hours") == 0)]
+
 
 class TimesheetState(TypedDict, total=False):
     target_date: str
     raw_emails: list[dict[str, Any]]
     raw_events: list[dict[str, Any]]
     raw_chats: list[dict[str, Any]]
+    raw_commits: list[dict[str, Any]]
     mapped_entries: list[dict[str, Any]]
     approval_status: Literal["approved", "rejected"] | None

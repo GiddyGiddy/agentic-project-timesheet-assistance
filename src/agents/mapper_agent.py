@@ -1,4 +1,7 @@
 import json
+import re
+from datetime import datetime
+from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
@@ -7,6 +10,22 @@ from pydantic import SecretStr
 from config.settings import Settings
 from src.graph.prompts import MAPPER_SYSTEM_PROMPT
 from src.graph.state import Entry, MappedEntries, Registry, TimesheetState
+
+# Durations written in evidence text, which the model would otherwise book as hours.
+DURATION_TEXT = re.compile(
+    r"\b\d+(?:[.,]\d+)?[\s-]*(?:h|hrs?|hours?|stunden?|std|mins?|minutes?|minuten|days?|tage?)\b",
+    re.IGNORECASE,
+)
+
+
+def _redact_durations(value: Any) -> Any:
+    if isinstance(value, str):
+        return DURATION_TEXT.sub("[duration]", value)
+    if isinstance(value, list):
+        return [_redact_durations(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_durations(item) for key, item in value.items()}
+    return value
 
 
 def validate_entries(entries: list[dict], registry: Registry) -> list[Entry]:
@@ -18,6 +37,20 @@ def validate_entries(entries: list[dict], registry: Registry) -> list[Entry]:
     if sum(entry.hours for entry in validated) > 24:
         raise ValueError("Total hours for one day cannot exceed 24")
     return validated
+
+
+def _during_meeting(committed_at: str, events: list[dict]) -> bool:
+    at = datetime.fromisoformat(committed_at)
+    for event in events:
+        # Solo blocks, such as focus time, are not meetings.
+        if not event.get("attendee_count") or event.get("is_all_day"):
+            continue
+        try:
+            if datetime.fromisoformat(event["start"]) <= at <= datetime.fromisoformat(event["end"]):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue  # Other connectors may not provide comparable times.
+    return False
 
 
 async def map_activities(
@@ -38,9 +71,15 @@ async def map_activities(
     payload = {
         "date": state["target_date"],
         "projects": [project.model_dump() for project in registry.projects],
-        "emails": state["raw_emails"],
-        "events": state["raw_events"],
-        "chats": state["raw_chats"],
+        "emails": _redact_durations(state["raw_emails"]),
+        "events": _redact_durations(state["raw_events"]),
+        "chats": _redact_durations(state["raw_chats"]),
+        "commits": _redact_durations([
+            {key: commit[key] for key in ("project_code", "repository", "at", "subject")}
+            for commit in state.get("raw_commits", [])
+            # The meeting already accounts for this time, so it cannot be booked twice.
+            if not _during_meeting(commit["at"], state["raw_events"])
+        ]),
     }
     result = await model.with_structured_output(
         MappedEntries, method="function_calling"

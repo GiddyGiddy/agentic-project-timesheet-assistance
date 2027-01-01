@@ -31,6 +31,9 @@ def context(tmp_path, monkeypatch):
     async def ingest(state, client, timezone):
         return {"raw_emails": [{"id": "email-1"}], "raw_events": [], "raw_chats": []}
 
+    async def commits(registry, call, target_date, timezone):
+        return [{"project_code": "P1", "commit": "abc", "subject": "Add API"}]
+
     async def mapping(state, registry, settings):
         return {"mapped_entries": [
             {"project_code": "P1", "hours": 1, "summary": "Proposal", "confidence": 0.8}
@@ -41,6 +44,7 @@ def context(tmp_path, monkeypatch):
         return {}
 
     monkeypatch.setattr("src.graph.workflow.ingest", ingest)
+    monkeypatch.setattr("src.graph.workflow.collect_commits", commits)
     monkeypatch.setattr("src.graph.workflow.map_activities", mapping)
     monkeypatch.setattr("src.graph.workflow.send_review", notify)
     return settings, registry, repository, notifications, tmp_path / "checkpoints.db"
@@ -69,7 +73,8 @@ async def test_approval_survives_restart_and_only_saves_approved(context, decisi
         assert entries[0].entry_date == date(2026, 11, 15)
     with Session(repository.engine) as session:
         audits = session.scalars(select(ActivityAudit)).all()
-        assert len(audits) == (1 if decision == "approved" else 0)
+        assert len(audits) == (2 if decision == "approved" else 0)
+        assert {audit.source for audit in audits} == ({"emails", "commits"} if audits else set())
     assert notifications == ["2026-11-15"]
 
 

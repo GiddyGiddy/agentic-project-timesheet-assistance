@@ -6,12 +6,14 @@ import sys
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import dotenv_values
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest, MCPToolCallResult
 from mcp.types import CallToolResult
@@ -67,6 +69,19 @@ async def _check_workiq_error(
     return result
 
 
+async def _explain_tool_error(
+    request: MCPToolCallRequest,
+    handler: Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]],
+) -> MCPToolCallResult:
+    result = await handler(request)
+    if isinstance(result, CallToolResult) and result.isError:
+        # GitLab puts only an error code in the text; the explanation is structured.
+        error = (result.structuredContent or {}).get("error")
+        if isinstance(error, dict) and isinstance(error.get("error_description"), str):
+            raise ToolException(error["error_description"])
+    return result
+
+
 def _resolve_env(value: Any, env: dict[str, str]) -> Any:
     if isinstance(value, dict):
         return {key: _resolve_env(item, env) for key, item in value.items()}
@@ -102,10 +117,37 @@ class MCPClient:
         dotenv = dotenv_values(".env") if settings.timesheet_data_dir is None else {}
         env = {key: value for key, value in dotenv.items() if value is not None}
         env.update(os.environ)
-        self.servers = _resolve_env(config["servers"], env)
+        if env.get("GITLAB_URL"):
+            env["GITLAB_URL"] = env["GITLAB_URL"].rstrip("/")
         self.operations = config["operations"]
         self.workiq_servers = set()
+        self.optional_servers = set()
+        self.unavailable: dict[str, str] = {}
+        self.servers = {}
         self._tool_cache: dict[str, tuple[float, list]] = {}
+        # Shipped optional servers also apply to profiles seeded before they existed.
+        bundled = json.loads(files("config").joinpath("mcp_servers.json").read_text(encoding="utf-8"))
+        definitions = {
+            name: server for name, server in bundled["servers"].items() if server.get("optional")
+        }
+        definitions.update(config["servers"])
+        for name, definition in definitions.items():
+            definition = dict(definition)
+            optional = definition.pop("optional", False)
+            try:
+                resolved = _resolve_env(definition, env)
+                # Optional servers carry personal tokens, so never send one unencrypted.
+                if (optional and resolved.get("transport") == "http"
+                        and not str(resolved.get("url", "")).startswith("https://")):
+                    raise ValueError(f"MCP server '{name}' must use an https:// address")
+                self.servers[name] = resolved
+            except ValueError as exc:
+                if not optional:
+                    raise
+                self.unavailable[name] = str(exc)
+                continue
+            if optional:
+                self.optional_servers.add(name)
         for name, server in self.servers.items():
             auth = server.pop("auth_type", None)
             if auth == "workiq_browser":
@@ -119,21 +161,25 @@ class MCPClient:
         self.client = MultiServerMCPClient(self.servers, handle_tool_errors=False)
 
     async def tools(self, server: str):
+        if server in self.unavailable:
+            raise ValueError(self.unavailable[server])
         if server not in self.servers:
             raise ValueError(f"MCP server '{server}' is not configured")
-        if server not in self.workiq_servers:
+        workiq = server in self.workiq_servers
+        if not workiq and server not in self.optional_servers:
             return await self.client.get_tools(server_name=server)
         cached = self._tool_cache.get(server)
         if cached and time.monotonic() - cached[0] < TOOL_CACHE_SECONDS:
             return cached[1]
-        token = await asyncio.to_thread(lambda: get_workiq_auth().token())
         connection = dict(self.servers[server])
-        connection["headers"] = {**connection.get("headers", {}), "Authorization": f"Bearer {token}"}
-        if sys.platform == "win32":
+        if workiq:
+            token = await asyncio.to_thread(lambda: get_workiq_auth().token())
+            connection["headers"] = {**connection.get("headers", {}), "Authorization": f"Bearer {token}"}
+        if sys.platform == "win32" and connection.get("transport") == "http":
             connection["httpx_client_factory"] = _workiq_http_client
         client = MultiServerMCPClient(
             {server: connection}, handle_tool_errors=False,
-            tool_interceptors=[_check_workiq_error],
+            tool_interceptors=[_check_workiq_error if workiq else _explain_tool_error],
         )
         tools = await client.get_tools(server_name=server)
         self._tool_cache[server] = (time.monotonic(), tools)
@@ -165,6 +211,9 @@ class MCPClient:
                 raise RuntimeError(f"MCP operation '{label}' failed: {result.content}")
             result = result.content
         return result
+
+    async def call_tool(self, server: str, tool_name: str, args: dict[str, Any]) -> Any:
+        return await self._execute(server, tool_name, args, f"{server} {tool_name}")
 
     async def call(self, operation: str, substitutions: dict[str, str]) -> Any:
         definition = self.operations.get(operation)

@@ -40,7 +40,7 @@
           <article class="card section-card">
             <div class="section-title"><div><h2>Review a workday</h2><p>Select a date, generate a proposal and make any corrections before approval.</p></div><span class="badge">HUMAN IN THE LOOP</span></div>
             <div class="action-row"><label class="date-field">Work date<input id="work-date" type="date" required></label><button id="load-day" class="button secondary">Load proposal</button><button id="generate" class="button primary">Generate proposal <span>→</span></button></div>
-            <p class="hint">Generation fetches your Microsoft 365 activity and, if a review-message operation is configured, sends it to Teams. It does not save hours.</p>
+            <p class="hint">Generation fetches your Microsoft 365 activity and your commits from repositories listed in Projects and, if a review-message operation is configured, sends it to Teams. It does not save hours.</p>
             <div class="divider"></div>
             <div class="section-title table-title"><div><h3>Proposed entries</h3><p id="day-description">Load or generate a proposal to begin.</p></div><button id="add-entry" class="button quiet" disabled>+ Add entry</button></div>
             <div class="table-wrap"><table><thead><tr><th>PROJECT</th><th>HOURS</th><th>WORK SUMMARY</th><th>CONFIDENCE</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody id="entries"></tbody></table><div id="empty-entries" class="empty-state">No proposal loaded yet.</div></div>
@@ -86,6 +86,7 @@
         <section id="projects" class="page" hidden>
           <div class="heading"><div><p class="eyebrow">YOUR PROJECTS</p><h1>Project registry</h1><p>Give the mapper the context it needs to recognize your work.</p></div></div>
           <article class="card section-card"><div class="section-title"><div><h2>Active projects</h2><p>Project codes identify entries and must match a column-wise Excel template. Separate multiple values with commas.</p></div><button id="add-project" class="button secondary">+ Add project</button></div>
+            <label>Your Git author emails or usernames <span class="optional">(required for GitHub and GitLab repositories)</span><input id="git-authors" placeholder="you@company.com, your-github-login"></label>
             <div id="project-list"></div><div class="form-actions"><button id="save-projects" class="button primary">Save projects</button></div>
           </article>
         </section>
