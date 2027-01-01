@@ -1,7 +1,7 @@
 [![M8ven Score](https://m8ven.ai/badge/mcp/giddygiddy/agentic-project-timesheet-assistance)](https://m8ven.ai/mcp/giddygiddy/agentic-project-timesheet-assistance?s=readme)
 # Agentic Project Timesheet Assistant
 
-The Agentic Project Timesheet Assistant is a local, single-user application that turns a day's Microsoft 365 activity into a proposed project timesheet. It collects Outlook email, calendar and Teams chat metadata through the Work IQ MCP server, optionally adds your [Git commits](#git-commit-signals), asks an Azure OpenAI model to propose project hours, waits for explicit human approval, and exports approved hours to a copy of an existing or generated Excel template. Nothing is saved as a timesheet before a person approves it.
+The Agentic Project Timesheet Assistant is a local, single-user application that turns a day's Microsoft 365 activity into a proposed project timesheet. It collects Outlook email, calendar and Teams chat metadata through the Work IQ MCP server, or [directly from Microsoft Graph](#microsoft-365-source) without a Copilot licence, optionally adds your [Git commits](#git-commit-signals), asks an Azure OpenAI model to propose project hours, waits for explicit human approval, and exports approved hours to a copy of an existing or generated Excel template. Nothing is saved as a timesheet before a person approves it.
 
 It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain-mcp-adapters` and `openpyxl`.
 
@@ -14,6 +14,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Work IQ MCP connection | Verified: the server authenticates and lists its tools. |
 | Work IQ data collection | Verified against a live Microsoft 365 test account: email, calendar and Teams chat collection produced a project-hour proposal that paused for human review. The test appointments were 60 and 45 minutes. |
 | Mapping, approval, SQLite and Excel export | Verified end to end on synthetic data in an isolated sandbox (see [Sample run](#sample-run)). |
+| Direct Microsoft Graph source | Verified against a live Microsoft 365 test account: email, calendar and Teams chat records were identical to Work IQ on three days, and one meeting went from proposal through approval to Excel. Paging, throttling and large chat lists are tested with simulated responses only. |
 | Git commit signals | Local collection verified against a real repository and in the packaged build. GitHub and GitLab collection verified with real tokens; each matched the local clone. |
 | Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build; Word title parsing checked once. Other applications are tested with sample titles only. Use in proposals is tested with the real model on synthetic days, not yet on real captured days. |
 | Real project registry | Not yet supplied; `config\projects_registry.json` holds an example project. |
@@ -42,7 +43,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Web dashboard | `src\web\app.py`, `src\web\static\` | Local-only FastAPI app: review, correct, approve or reject proposals; project registry and Excel layout; profile setup/template upload; monthly export and download; Microsoft 365 sign-in; in-process scheduler. |
 | Protected configuration | `config\user_settings.py` | Validates service settings and atomically saves them using Windows user-scoped DPAPI. |
 | Windows launcher | `src\desktop.py` | Per-profile process lock, protected runtime discovery, browser launch after readiness, rotating local diagnostics and graceful application exit. |
-| CLI and scheduler | `src\main.py` | `daily`, `show`, `retry`, `approve`, `reject`, `export`, `schedule`, `workiq-check`. APScheduler runs the daily job at 18:00 and the month-end export at 18:30 on the last day. |
+| CLI and scheduler | `src\main.py` | `daily`, `show`, `retry`, `approve`, `reject`, `export`, `schedule`, `m365-check`. APScheduler runs the daily job at 18:00 and the month-end export at 18:30 on the last day. |
 | Workflow | `src\graph\` | LangGraph graph: ingest, map, notify, review (interrupt), save. Shared state and system prompts. |
 | Ingestion agent | `src\agents\ingestion_agent.py` | Calls the configured operations for emails, events and chats over the day window. |
 | Mapper agent | `src\agents\mapper_agent.py` | Azure OpenAI with function-calling structured output; validates project codes and hours. |
@@ -50,7 +51,8 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Excel agent | `src\agents\excel_agent.py` | Aggregates approved monthly hours and triggers the Excel write. |
 | MCP client | `src\integrations\mcp_client.py` | Reads `config\mcp_servers.json`, connects through `langchain-mcp-adapters`, caches tools, and routes the Work IQ adapter. |
 | Work IQ collector | `src\integrations\workiq_collector.py` | Reads email, calendar and chat data with time windows, size limits and completeness checks. |
-| Work IQ sign-in | `src\integrations\workiq_auth.py` | MSAL delegated browser sign-in; token in memory. |
+| Work IQ sign-in | `src\integrations\workiq_auth.py` | MSAL delegated browser sign-in for Work IQ or Graph; token in memory. |
+| Graph collector | `src\integrations\graph_collector.py` | Reads the same records directly from Microsoft Graph, with paging and throttling. |
 | Git signals | `src\integrations\git_signals.py` | Reads the day's commits from local clones and the GitHub and GitLab MCP servers. |
 | Activity capture | `src\integrations\local_watcher.py`, `activity_summary.py`, `src\database\activity.py` | Opt-in capture of folder and document names, stored locally and matched to projects. |
 | Excel writer | `src\integrations\excel_writer.py` | Creates a basic missing template, then fills a copy by project and day, preserving formulas and never overwriting existing files. |
@@ -145,7 +147,7 @@ Windows only, and off until you select **Turn on** under **Activity capture** in
 - **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. For commits, only the project code, repository name, time and first line of the message (up to 200 characters) are sent; never code, diffs, file paths, message bodies or author addresses. If **Use captured time in proposals** is on, project-matched folder and document names and their measured time are sent too. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
 - **Local retention:** approved entries, activity audit payloads, workflow checkpoints and any [captured activity](#activity-capture) are stored in unencrypted SQLite files. Protect the working directory, backups and generated workbooks with OS access controls and encryption.
 - **Least privilege:** the app only reads Microsoft 365 data. See [Known gaps](#known-gaps-and-follow-up-work) for the unused write permission it still requests.
-- **Billing:** Work IQ API calls consume Copilot Credits and the Azure OpenAI deployment is billed per token. Use spending limits during testing.
+- **Billing:** Work IQ API calls consume Copilot Credits and the Azure OpenAI deployment is billed per token. Direct Graph reads are not billed per call. Use spending limits during testing.
 
 ## Configuration
 
@@ -159,7 +161,8 @@ For repository development, copy `.env.example` to `.env` and fill in the values
 | `AZURE_OPENAI_API_VERSION` | API version | `2024-10-21` |
 | `TENANT_ID` | Entra tenant that owns the Microsoft 365 data | none |
 | `CLIENT_ID` | Application (client) ID of the app registration | none |
-| `CLIENT_SECRET` | Not used by the Work IQ browser sign-in | none |
+| `M365_SOURCE` | Where mail, calendar and chats come from: `workiq`, `graph` or `none` | `workiq` |
+| `CLIENT_SECRET` | Not used by the browser sign-in | none |
 | `GITHUB_TOKEN` | Read-only token, only for `github:` repositories | none |
 | `GITLAB_TOKEN` | Fine-grained token, only for `gitlab:` repositories | none |
 | `GITLAB_URL` | HTTPS address of your GitLab, required for `gitlab:` repositories | none |
@@ -375,6 +378,28 @@ Copy-Item .env.example .env
 
 Create a deployment in an Azure OpenAI or Foundry resource and put its endpoint, deployment name and API key in development `.env` or the Windows profile setup form. Choose a model that supports function calling. Check the model's lifecycle status before relying on it; `gpt-4.1-mini` is currently marked as legacy.
 
+### Microsoft 365 source
+
+`M365_SOURCE`, or **Microsoft 365 data** in the profile setup form, selects where activity comes from:
+
+| Value | Reads through | Needs |
+|---|---|---|
+| `workiq` (default) | Work IQ MCP server | Microsoft 365 Copilot licence and Work IQ usage billing |
+| `graph` | Microsoft Graph directly, read-only | A mailbox and Teams in a work or school account; no Copilot licence |
+| `none` | Nothing | Git and captured activity only; meetings cannot be removed from measured time |
+
+The choice is explicit: there is no automatic fallback after an error. It applies to email, calendar and chat collection without editing `mcp_servers.json`. The optional Teams review message works with `workiq` only.
+
+### Microsoft 365 (direct Graph, no Copilot licence)
+
+A tenant administrator must register the app as in step 3 of the Work IQ setup below, add the delegated Microsoft Graph permissions `Mail.Read`, `Calendars.Read` and `Chat.Read`, and grant admin consent. Under Microsoft's default consent policy users cannot consent to these themselves. Then set `M365_SOURCE=graph`, `TENANT_ID` and `CLIENT_ID`, and check access:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.main m365-check
+```
+
+The check reads one message ID, calendar ID and chat, so a missing permission shows at once. The records and field limits match Work IQ collection. Graph pages results fully, so busy days need no time-window splitting. Throttled requests are retried up to three times. The token is sent only to `graph.microsoft.com`. Teams channel messages are still not collected. Microsoft does not meter these calls; Azure OpenAI is still billed.
+
 ### Microsoft 365 (Work IQ)
 
 A tenant administrator must set up the following in the tenant that holds the mailbox:
@@ -388,10 +413,10 @@ A tenant administrator must set up the following in the tenant that holds the ma
 Then set `TENANT_ID` and `CLIENT_ID` in `.env` and check the connection. This signs in through the browser and lists tools; it reads no mail or chat data:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.main workiq-check
+.\.venv\Scripts\python.exe -m src.main m365-check
 ```
 
-The dashboard has the same check under **Setup & integrations > Sign in to Microsoft 365**. Tokens live only in the current process. The dashboard scheduler uses the dashboard's session; for a CLI run, retry or scheduler pass `--workiq-sign-in` to sign in within that process. A scheduler cannot sign in unattended after a restart.
+The dashboard has the same check under **Setup & integrations > Sign in to Microsoft 365**. Tokens live only in the current process. The dashboard scheduler uses the dashboard's session; for a CLI run, retry or scheduler pass `--sign-in` to sign in within that process. A scheduler cannot sign in unattended after a restart.
 
 On Windows, Work IQ's MCP HTTPS connection uses the system certificate trust store, including certificates installed by your organization's administrators. Certificate-chain and hostname verification remain enabled; other MCP connections and non-Windows defaults are unchanged. If a required certificate is missing or expired, ask your administrator to correct the trust configuration rather than disabling TLS verification.
 

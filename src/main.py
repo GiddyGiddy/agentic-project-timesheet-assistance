@@ -20,8 +20,9 @@ from src.agents.mapper_agent import validate_entries
 from src.database.repository import Repository
 from src.graph.state import Registry
 from src.graph.workflow import build_workflow
+from src.integrations.graph_collector import GraphCollector
 from src.integrations.mcp_client import MCPClient
-from src.integrations.workiq_auth import sign_in_cli
+from src.integrations.workiq_auth import get_graph_auth, sign_in_cli
 
 logger = logging.getLogger(__name__)
 
@@ -154,12 +155,12 @@ def parser() -> argparse.ArgumentParser:
     daily = commands.add_parser("daily", help="Collect and propose a daily timesheet")
     daily.add_argument("--date", type=parse_day, required=True)
     daily.add_argument("--replace", action="store_true")
-    daily.add_argument("--workiq-sign-in", action="store_true")
+    daily.add_argument("--workiq-sign-in", "--sign-in", action="store_true")
     show = commands.add_parser("show", help="Show a daily proposal")
     show.add_argument("--date", type=parse_day, required=True)
     retry = commands.add_parser("retry", help="Retry a failed workflow step")
     retry.add_argument("--date", type=parse_day, required=True)
-    retry.add_argument("--workiq-sign-in", action="store_true")
+    retry.add_argument("--workiq-sign-in", "--sign-in", action="store_true")
     approve = commands.add_parser("approve", help="Approve a proposal")
     approve.add_argument("--date", type=parse_day, required=True)
     approve.add_argument("--entries", type=Path, help="JSON file containing corrected entries")
@@ -168,8 +169,10 @@ def parser() -> argparse.ArgumentParser:
     export = commands.add_parser("export", help="Export approved entries for a month")
     export.add_argument("--month", type=parse_month, required=True)
     schedule = commands.add_parser("schedule", help="Run the local 18:00 scheduler")
-    schedule.add_argument("--workiq-sign-in", action="store_true")
-    commands.add_parser("workiq-check", help="Sign in and list Work IQ MCP tools")
+    schedule.add_argument("--workiq-sign-in", "--sign-in", action="store_true")
+    commands.add_parser(
+        "m365-check", aliases=["workiq-check"], help="Sign in and check Microsoft 365 access"
+    )
     importer = commands.add_parser("import-data", help="Import a stopped application's data into a new profile")
     importer.add_argument("--source", type=Path, required=True, help="Existing application data root")
     importer.add_argument("--destination", type=Path, help="New, absolute per-user data directory")
@@ -206,8 +209,14 @@ async def run_scheduler(settings: Settings, registry: Registry) -> None:
         scheduler.shutdown(wait=False)
 
 
-async def check_workiq(settings: Settings) -> None:
+async def check_m365(settings: Settings) -> None:
     await sign_in_cli()
+    if settings.m365_source == "graph":
+        await GraphCollector(
+            lambda: asyncio.to_thread(lambda: get_graph_auth().token())
+        ).check_access()
+        print("Microsoft Graph: mail, calendar and chats are readable.")
+        return
     tools = await MCPClient(settings.mcp_config_path, settings=settings).tools("workiq")
     print("Work IQ tools:", ", ".join(sorted(tool.name for tool in tools)))
 
@@ -231,8 +240,8 @@ def main() -> None:
         settings = Settings()
         initialize_user_storage(settings)
         registry = load_registry(settings.projects_registry_path)
-        if args.command == "workiq-check":
-            asyncio.run(check_workiq(settings))
+        if args.command in ("m365-check", "workiq-check"):
+            asyncio.run(check_m365(settings))
         elif args.command == "schedule":
             if args.workiq_sign_in:
                 asyncio.run(run_with_sign_in(lambda: run_scheduler(settings, registry)))

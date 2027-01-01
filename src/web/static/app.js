@@ -16,8 +16,13 @@ let busy = false;
 let exiting = false;
 const serviceFields = [
   "azure_openai_endpoint", "azure_openai_deployment_name", "azure_openai_api_version",
-  "tenant_id", "client_id", "timezone",
+  "m365_source", "tenant_id", "client_id", "timezone",
 ];
+const m365Sources = {
+  workiq: ["WORK IQ", "Read through the Work IQ server. Needs a Microsoft 365 Copilot licence."],
+  graph: ["GRAPH", "Read directly from Microsoft Graph, read-only. An administrator may need to approve access."],
+  none: ["OFF", "No mail, calendar or chats are read. Proposals use Git and captured activity."],
+};
 
 function notice(message, error = false) {
   const element = $("#notice");
@@ -64,6 +69,10 @@ $$("[data-tab]").forEach(button => button.addEventListener("click", () => switch
 $(".brand").addEventListener("click", () => switchTab("daily"));
 
 function renderMcpStatus(data) {
+  const [badge, description] = m365Sources[data.m365_source];
+  $("#m365-badge").textContent = badge;
+  $("#m365-description").textContent = description;
+  $("#workiq-sign-in").disabled = data.m365_source === "none";
   const status = $("#mcp-status");
   status.replaceChildren();
   for (const [name, configured] of Object.entries(data.mcp_operations)) {
@@ -93,6 +102,7 @@ function renderProfileSetup(setup) {
     ? "Service settings are present. Connectivity has not been tested."
     : "First-run setup: enter your service settings before generating proposals.";
   $("#profile-location").textContent = `Local profile: ${profile.data_directory}`;
+  updateIdFields();
   $("#profile-key-status").textContent = profile.api_key_configured
     ? "An API key is configured; it is never sent back to this page."
     : "No API key is configured.";
@@ -100,6 +110,13 @@ function renderProfileSetup(setup) {
     ? `Environment-controlled fields are read-only: ${profile.environment_overrides.join(", ")}. Remove those overrides before changing them here.`
     : "Blank API key keeps the saved key. Microsoft 365 sign-in tokens are held in memory only.";
   renderTemplateStatus(profile);
+}
+
+function updateIdFields() {
+  const form = $("#profile-form");
+  const needed = form.elements.m365_source.value !== "none";
+  form.elements.tenant_id.required = needed;
+  form.elements.client_id.required = needed;
 }
 
 function renderTemplateStatus(profile) {
@@ -516,6 +533,7 @@ $("#exit-application").addEventListener("click", handle(async () => {
   $$("button, input, textarea, select").forEach(element => { element.disabled = true; });
   notice("Exit requested. Active work will finish before the application closes. You can close this tab; launch Timesheet Assistant again to reopen it.");
 }));
+$("#profile-form").elements.m365_source.addEventListener("change", updateIdFields);
 $("#profile-form").addEventListener("submit", async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -527,7 +545,9 @@ $("#profile-form").addEventListener("submit", async event => {
     data.clear_api_key = form.elements.clear_api_key.checked;
     await api("/api/setup", {method: "PUT", body: JSON.stringify(data)});
     form.elements.azure_openai_api_key.value = "";
-    renderProfileSetup(await api("/api/setup"));
+    const setup = await api("/api/setup");
+    renderProfileSetup(setup);
+    renderMcpStatus(setup);
     notice("Service settings saved with Windows protection. Sign in again if tenant or client ID changed; saving does not test connectivity.");
   } catch (error) {
     notice(error.message, true);
@@ -559,8 +579,10 @@ $("#workiq-sign-in").addEventListener("click", handle(async () => {
   try {
     $("#workiq-message").textContent = "Complete Microsoft 365 sign-in in your browser. Waiting for the connection check...";
     const result = await api("/api/workiq/sign-in", {method: "POST"});
-    $("#workiq-message").textContent = `Connected to Work IQ. Available tools: ${result.tools.join(", ")}. Activity operations still need configuration.`;
-    notice("Microsoft 365 sign-in and Work IQ connection succeeded.");
+    $("#workiq-message").textContent = result.source === "graph"
+      ? "Connected to Microsoft Graph. Mail, calendar and chats are readable."
+      : `Connected to Work IQ. Available tools: ${result.tools.join(", ")}. Activity operations still need configuration.`;
+    notice("Microsoft 365 sign-in and connection check succeeded.");
   } catch (error) {
     $("#workiq-message").textContent = "Microsoft 365 connection failed. Try again after checking the error.";
     throw error;

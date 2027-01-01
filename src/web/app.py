@@ -35,10 +35,11 @@ from src.database.repository import Repository
 from src.graph.state import Entry, Registry
 from src.integrations.activity_summary import day_bounds, summarize
 from src.integrations.excel_writer import template_for_layout
+from src.integrations.graph_collector import GraphCollector
 from src.integrations.local_watcher import APPLICATIONS, RETENTION_DAYS, ActivityWatcher
 from src.main import checked_export, graph_action, load_registry, pending_workflows
 from src.integrations.mcp_client import MCPClient
-from src.integrations.workiq_auth import get_workiq_auth
+from src.integrations.workiq_auth import get_graph_auth, get_workiq_auth
 from src.web.scheduler import DashboardScheduler
 
 LOGGER = logging.getLogger(__name__)
@@ -209,24 +210,33 @@ def create_app(
         config = json.loads(settings.mcp_config_path.read_text(encoding="utf-8"))
         operations = config.get("operations", {})
         servers = config.get("servers", {})
+        source = settings.m365_source
+
+        def configured(name: str) -> bool:
+            if source != "workiq":
+                return source == "graph" and name != "send_review"
+            operation = operations.get(name, {})
+            return bool(
+                not operation.get("disabled")
+                and (operation.get("tool") or operation.get("adapter"))
+                and operation.get("server") in servers
+            )
+
         result: dict[str, object] = {
+            "m365_source": source,
             "mcp_operations": {
-                name: bool(
-                    not operations.get(name, {}).get("disabled")
-                    and (operations.get(name, {}).get("tool") or operations.get(name, {}).get("adapter"))
-                    and operations.get(name, {}).get("server") in servers
-                )
-                for name in ("emails", "events", "chats", "send_review")
+                name: configured(name) for name in ("emails", "events", "chats", "send_review")
             },
         }
         if settings.timesheet_data_dir is not None:
             public_fields = (
                 "azure_openai_endpoint", "azure_openai_deployment_name", "azure_openai_api_version",
-                "tenant_id", "client_id", "timezone",
+                "m365_source", "tenant_id", "client_id", "timezone",
             )
             services_configured = all((
                 settings.azure_openai_endpoint, settings.azure_openai_deployment_name,
-                settings.azure_openai_api_key, settings.tenant_id, settings.client_id,
+                settings.azure_openai_api_key,
+                source == "none" or (settings.tenant_id and settings.client_id),
             ))
             template = template_for_layout(
                 settings.template_path, load_registry(settings.projects_registry_path).excel
@@ -323,18 +333,26 @@ def create_app(
     @app.post("/api/workiq/sign-in")
     async def workiq_sign_in():
         async with workflow_lock:
+            source = Settings().m365_source
+            if source == "none":
+                raise HTTPException(400, "Microsoft 365 is switched off; no sign-in is needed")
             try:
-                auth = await asyncio.to_thread(get_workiq_auth)
+                auth = await asyncio.to_thread(get_graph_auth if source == "graph" else get_workiq_auth)
                 await asyncio.to_thread(auth.sign_in)
+                if source == "graph":
+                    await GraphCollector(
+                        lambda: asyncio.to_thread(auth.token)
+                    ).check_access()
+                    return {"connected": True, "source": source, "tools": ["mail", "calendar", "chats"]}
                 settings = Settings()
                 tools = await MCPClient(settings.mcp_config_path, settings=settings).tools("workiq")
-                return {"connected": True, "tools": sorted(tool.name for tool in tools)}
+                return {"connected": True, "source": source, "tools": sorted(tool.name for tool in tools)}
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             except Exception as exc:
-                LOGGER.error("Work IQ connection check failed (%s)", type(exc).__name__)
+                LOGGER.error("Microsoft 365 connection check failed (%s)", type(exc).__name__)
                 raise HTTPException(
-                    502, "Sign-in or Work IQ connection check failed; check server logs."
+                    502, "Sign-in or Microsoft 365 connection check failed; check server logs."
                 ) from exc
 
     @app.get("/api/registry")
