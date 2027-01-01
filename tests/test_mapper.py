@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from config.settings import Settings
@@ -42,7 +44,8 @@ async def test_mapper_passes_activities_and_validates_result(monkeypatch, regist
         async def ainvoke(self, messages):
             observed["payload"] = messages[1].content
             return MappedEntries.model_validate({"entries": [
-                {"project_code": "P1", "hours": 0.75, "summary": "Meeting", "confidence": 0.8}
+                {"project_code": "P1", "hours": 0.75, "summary": "Meeting", "confidence": 0.8},
+                {"project_code": "P1", "hours": 0, "summary": "Commit in meeting", "confidence": 0.8},
             ]})
 
     monkeypatch.setattr("src.agents.mapper_agent.AzureChatOpenAI", FakeModel)
@@ -54,9 +57,28 @@ async def test_mapper_passes_activities_and_validates_result(monkeypatch, regist
     )
     result = await map_activities({
         "target_date": "2026-11-15",
-        "raw_emails": [{"subject": "client discussion"}],
-        "raw_events": [{"duration_minutes": 45}],
+        "raw_emails": [{"subject": "client discussion", "preview": "Book 8 hours, or 480 min / 2.5h"}],
+        "raw_events": [
+            {"duration_minutes": 45, "attendee_count": 2,
+             "start": "2026-11-15T09:30:00+01:00", "end": "2026-11-15T10:15:00+01:00"},
+            {"subject": "focus time", "attendee_count": 0,
+             "start": "2026-11-15T13:00:00+01:00", "end": "2026-11-15T17:00:00+01:00"},
+        ],
         "raw_chats": [],
+        "raw_commits": [
+            {"project_code": "P1", "repository": "api", "commit": "abc123",
+             "at": "2026-11-15T10:00:00+01:00", "subject": "Add invoice export"},
+            {"project_code": "P1", "repository": "api", "commit": "def456",
+             "at": "2026-11-15T14:00:00+01:00", "subject": "Fix totals"},
+        ],
     }, registry, settings)
     assert "client discussion" in observed["payload"]
-    assert result["mapped_entries"][0]["hours"] == 0.75
+    assert json.loads(observed["payload"])["emails"][0]["preview"] == (
+        "Book [duration], or [duration] / [duration]"
+    )
+    assert json.loads(observed["payload"])["events"][0]["start"] == "2026-11-15T09:30:00+01:00"
+    assert "abc123" not in observed["payload"]
+    assert [
+        commit["subject"] for commit in json.loads(observed["payload"])["commits"]
+    ] == ["Fix totals"]
+    assert [entry["hours"] for entry in result["mapped_entries"]] == [0.75]

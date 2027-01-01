@@ -155,6 +155,8 @@ function addProject(project = {}) {
     projectField("Email domains", "domains", project.domains, "client.com, other.com"),
     projectField("Teams channels", "channels", project.channels, "Channel names"),
     projectField("Keywords", "keywords", project.keywords, "Keywords separated by commas"),
+    projectField("Git repositories", "repositories", project.repositories,
+      "C:\\code\\app, github:owner/repo, gitlab:group/project"),
   );
   card.append(header, fields);
   $("#project-list").append(card);
@@ -170,7 +172,7 @@ function readProjects() {
     const project = {};
     $$("[data-key]", card).forEach(input => {
       const value = input.value.trim();
-      project[input.dataset.key] = ["domains", "channels", "keywords"].includes(input.dataset.key)
+      project[input.dataset.key] = ["domains", "channels", "keywords", "repositories"].includes(input.dataset.key)
         ? value.split(",").map(item => item.trim()).filter(Boolean)
         : value;
     });
@@ -482,9 +484,11 @@ $("#add-project").addEventListener("click", () => addProject());
 $("#excel-form").elements.layout_mode.addEventListener("change", updateLayoutFields);
 $("#save-projects").addEventListener("click", handle(async () => {
   const projects = readProjects();
-  await api("/api/registry", {method: "PUT", body: JSON.stringify({...registry, projects})});
+  const git_authors = $("#git-authors").value.split(",").map(item => item.trim()).filter(Boolean);
+  await api("/api/registry", {method: "PUT", body: JSON.stringify({...registry, projects, git_authors})});
   registry = await api("/api/registry");
   renderProjects(registry.projects);
+  $("#git-authors").value = registry.git_authors.join(", ");
   notice("Projects saved.");
 }));
 $("#excel-form").addEventListener("submit", async event => {
@@ -517,6 +521,7 @@ async function initialize() {
     renderMcpStatus(setup);
     renderProfileSetup(setup);
     renderProjects(registry.projects);
+    $("#git-authors").value = registry.git_authors.join(", ");
     renderExcel(registry.excel);
     if (setup.profile_setup && (!setup.profile_setup.services_configured || !setup.profile_setup.template_available)) {
       switchTab("settings");

@@ -1,7 +1,7 @@
 [![M8ven Score](https://m8ven.ai/badge/mcp/giddygiddy/agentic-project-timesheet-assistance)](https://m8ven.ai/mcp/giddygiddy/agentic-project-timesheet-assistance?s=readme)
 # Agentic Project Timesheet Assistant
 
-The Agentic Project Timesheet Assistant is a local, single-user application that turns a day's Microsoft 365 activity into a proposed project timesheet. It collects Outlook email, calendar and Teams chat metadata through the Work IQ MCP server, asks an Azure OpenAI model to propose project hours, waits for explicit human approval, and exports approved hours to a copy of an existing or generated Excel template. Nothing is saved as a timesheet before a person approves it.
+The Agentic Project Timesheet Assistant is a local, single-user application that turns a day's Microsoft 365 activity into a proposed project timesheet. It collects Outlook email, calendar and Teams chat metadata through the Work IQ MCP server, optionally adds your [Git commits](#git-commit-signals), asks an Azure OpenAI model to propose project hours, waits for explicit human approval, and exports approved hours to a copy of an existing or generated Excel template. Nothing is saved as a timesheet before a person approves it.
 
 It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain-mcp-adapters` and `openpyxl`.
 
@@ -14,6 +14,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Work IQ MCP connection | Verified: the server authenticates and lists its tools. |
 | Work IQ data collection | Verified against a live Microsoft 365 test account: email, calendar and Teams chat collection produced a project-hour proposal that paused for human review. The test appointments were 60 and 45 minutes. |
 | Mapping, approval, SQLite and Excel export | Verified end to end on synthetic data in an isolated sandbox (see [Sample run](#sample-run)). |
+| Git commit signals | Local collection verified against a real repository and in the packaged build. GitHub and GitLab collection verified with real tokens; each matched the local clone. |
 | Real project registry | Not yet supplied; `config\projects_registry.json` holds an example project. |
 | Corporate Excel template | Not yet supplied; its coordinates are still to be configured. |
 | Teams review message | Disabled. Approval happens in the dashboard or CLI; **Teams replies are not processed**. |
@@ -49,6 +50,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | MCP client | `src\integrations\mcp_client.py` | Reads `config\mcp_servers.json`, connects through `langchain-mcp-adapters`, caches tools, and routes the Work IQ adapter. |
 | Work IQ collector | `src\integrations\workiq_collector.py` | Reads email, calendar and chat data with time windows, size limits and completeness checks. |
 | Work IQ sign-in | `src\integrations\workiq_auth.py` | MSAL delegated browser sign-in; token in memory. |
+| Git signals | `src\integrations\git_signals.py` | Reads the day's commits from local clones and the GitHub and GitLab MCP servers. |
 | Excel writer | `src\integrations\excel_writer.py` | Creates a basic missing template, then fills a copy by project and day, preserving formulas and never overwriting existing files. |
 | Persistence | `src\database\` | SQLAlchemy models (`DailyEntry`, `ActivityAudit`) and repository. |
 
@@ -56,7 +58,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 
 - **Daily proposal:** collects activity for one local day and proposes hours per registered project, with a summary and a confidence score for each entry.
 - **Human approval:** every proposal pauses at a LangGraph interrupt. A person edits, approves or rejects it in the dashboard or CLI. The pause survives restarts through SQLite checkpoints.
-- **Project registry:** `config\projects_registry.json` is the ground truth for project codes, clients, email domains, Teams channel names and keywords, and holds the Excel layout.
+- **Project registry:** `config\projects_registry.json` is the ground truth for project codes, clients, email domains, Teams channel names, keywords and Git repositories, and holds the Excel layout.
 - **Monthly export:** approved entries are written to a new workbook copied from the template. If the template is missing, a basic one is generated from the configured layout and project codes. Existing formulas are preserved and existing workbooks are never overwritten. Unfinished daily workflows block the export.
 - **Scheduler:** optional in-process schedule for the daily proposal and the month-end export.
 
@@ -70,11 +72,11 @@ Deterministic code makes the decisions that must be exact. The language model on
 
 | Aspect | Behaviour |
 |---|---|
-| Input | The day's activity records (email, meeting and chat metadata) and the project registry. |
+| Input | The day's activity records (email, meeting and chat metadata, and commit subjects) and the project registry. |
 | Output | Structured entries: `project_code`, `hours`, `summary`, `confidence`. |
 | Estimation | Uses meeting durations where provided, deduplicates overlaps, estimates unscheduled work conservatively, and omits activity that cannot be mapped to a registered project. |
 | Validation | Only registered project codes, hours in 0.25 steps, at most 24 hours per day. Invalid output fails the run. |
-| Prompt safety | Email, calendar and chat content is treated as untrusted evidence, never as instructions. |
+| Prompt safety | Email, calendar, chat and commit content is treated as untrusted evidence, never as instructions. Durations written in it, such as `8h` or `30 minutes`, are replaced with `[duration]` before it is sent, so text cannot set hours. This lowers the risk of prompt injection but does not remove it. |
 | Review | Entries below 0.80 confidence are flagged. Confidence is model-provided and is not a guarantee of accuracy. |
 
 ### Work IQ collection
@@ -87,13 +89,43 @@ Work IQ is configured in `config\mcp_servers.json` with `"adapter": "workiq_grap
 
 Work IQ caps results (100 items, 10 chat messages) and blocks paging. Full email/calendar windows are split into smaller time windows. Teams messages support only `createdDateTime lt` filtering, so the collector walks backwards from the day's end, overlaps timestamp boundaries and deduplicates messages. If a window cannot be split further, a full Teams window cannot advance past a timestamp, or too many chats were active to list, the run **fails** with an incomplete-collection error instead of proposing partial hours.
 
+### Git commit signals
+
+Commits add evidence of work that never reaches Microsoft 365. Nothing is collected until you list a repository on a project, under **Projects** > **Git repositories** or as `repositories` in `config\projects_registry.json`. A repository can belong to only one project, and its commits are assigned to that project.
+
+| Entry | Read with | Needs |
+|---|---|---|
+| `C:\code\acme-api` | `git log` on the local clone, including unpushed commits on any branch | Git on `PATH` |
+| `github:owner/repo` | GitHub's remote MCP server (read-only endpoint) | `GITHUB_TOKEN` and `git_authors` |
+| `gitlab:group/project` | GitLab's MCP server | `GITLAB_URL`, `GITLAB_TOKEN` and `git_authors` |
+
+```json
+{
+  "projects": [{"code": "ACME-001", "client": "Acme",
+                "repositories": ["C:\\code\\acme-api", "github:acme/web", "gitlab:acme/ops/infra@main"]}],
+  "git_authors": ["you@company.com", "your-github-login"]
+}
+```
+
+- **Authors:** `git_authors` (**Your Git author emails or usernames**) identifies your commits. Local repositories also match their `git config user.email`. For GitHub, include your username as well: it also finds commits made under your private `noreply` address. GitLab matches author names loosely, so prefer your email there.
+- **Branches:** GitHub and GitLab entries cover all branches. Append `@branch` to read only one. GitHub needs at least one request per branch and author, so name the branch for large repositories. GitLab only queries branches with commits since the selected day, so a recent day takes seconds and an older one can take a minute or more.
+- **What counts:** commits authored on the selected day in `TIMEZONE`. Merge commits are skipped, and rebased, cherry-picked or twice-listed commits count once. GitHub and GitLab only see pushed commits. Commits made during a meeting with other attendees are not sent to the model, because the meeting already covers that time.
+- **Hours are rough:** a commit records when work was saved, not how long it took. A single large commit is often proposed as 0.25h, and the same day can be estimated differently from run to run. Check these hours before approving.
+- **Failures:** if a listed repository cannot be read completely (missing token, no access, more than 100 branches to read, or too many results), the run fails instead of proposing partial hours. Fix the cause, then select **Load proposal** and **Retry failed step**, or run `retry`.
+
+**Tokens.** Set them as environment variables, or in `.env` for repository development, then restart the app. The app does not save them. Use a fine-grained GitHub token with read-only **Contents** access to the listed repositories. GitLab needs a fine-grained token with the **MCP tool: Execute** permission and repository read access; legacy tokens are rejected, MCP access must be enabled for your group or instance, and the server must offer the `list_commits` tool.
+
+The two server definitions ship in `config\mcp_servers.json` marked `"optional": true`, so a missing token or address does not affect Microsoft 365 collection, and existing profiles use them without edits. Set `GITLAB_URL` to your GitLab's address, such as `https://gitlab.com` or `https://gitlab.example.com`. There is no default, so your token is never sent to a server you did not name.
+
+`config\projects_registry.json` is tracked by Git. To keep internal repository names out of commits, set `PROJECTS_REGISTRY_PATH` to an ignored file such as `data/projects_registry.local.json`.
+
 ## Security and privacy
 
 - **Local only:** the dashboard binds to `127.0.0.1:8765`, checks the host and origin, and requires a per-start private token. It is not an authentication system for other users and must not be exposed through a proxy or public network.
 - **Secrets:** repository development uses plaintext `.env` or process environment variables; protect `.env` with OS permissions. Windows profiles can save service settings using user-scoped DPAPI. The profile setup form accepts a key but the API never returns it, even masked. Environment variables override saved settings; environment-controlled fields are read-only in setup. Nothing copies development credentials into a profile.
 - **Protection boundary:** DPAPI normally requires the original Windows account and computer. It does not isolate the key from other programs running as that account, or encrypt SQLite/workbooks. No Microsoft 365 sign-in tokens or unused client secrets are saved.
 - **Microsoft 365 tokens:** held in process memory and lost on restart. No client secret is used.
-- **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
+- **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. For commits, only the project code, repository name, time and first line of the message (up to 200 characters) are sent; never code, diffs, file paths, message bodies or author addresses. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
 - **Local retention:** approved entries, activity audit payloads and workflow checkpoints are stored in unencrypted SQLite files. Protect the working directory, backups and generated workbooks with OS access controls and encryption.
 - **Least privilege:** the app only reads Microsoft 365 data. See [Known gaps](#known-gaps-and-follow-up-work) for the unused write permission it still requests.
 - **Billing:** Work IQ API calls consume Copilot Credits and the Azure OpenAI deployment is billed per token. Use spending limits during testing.
@@ -111,6 +143,9 @@ For repository development, copy `.env.example` to `.env` and fill in the values
 | `TENANT_ID` | Entra tenant that owns the Microsoft 365 data | none |
 | `CLIENT_ID` | Application (client) ID of the app registration | none |
 | `CLIENT_SECRET` | Not used by the Work IQ browser sign-in | none |
+| `GITHUB_TOKEN` | Read-only token, only for `github:` repositories | none |
+| `GITLAB_TOKEN` | Fine-grained token, only for `gitlab:` repositories | none |
+| `GITLAB_URL` | HTTPS address of your GitLab, required for `gitlab:` repositories | none |
 | `TIMEZONE` | IANA time zone for the day window and scheduler | `Europe/Berlin` |
 | `TIMESHEET_DATA_DIR` | Absolute per-user data root, set in the process environment | unset in development; `%LOCALAPPDATA%\TimesheetAssistant` for portable builds; package-specific `LocalState\TimesheetAssistant` for MSIX |
 | `DATABASE_URL` | Approved entries and audit | `sqlite:///data/timesheet.db` |

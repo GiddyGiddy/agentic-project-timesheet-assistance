@@ -4,6 +4,21 @@
       "transport": "http",
       "url": "https://workiq.svc.cloud.microsoft/mcp",
       "auth_type": "workiq_browser"
+    },
+    "github": {
+      "transport": "http",
+      "url": "https://api.githubcopilot.com/mcp/x/repos/readonly",
+      "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
+      "optional": true
+    },
+    "gitlab": {
+      "transport": "http",
+      "url": "${GITLAB_URL}/api/v4/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GITLAB_TOKEN}",
+        "X-Gitlab-Enabled-Mcp-Server-Toolsets": "repository"
+      },
+      "optional": true
     }
   },
   "operations": {
