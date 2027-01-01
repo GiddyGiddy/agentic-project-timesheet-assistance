@@ -1,7 +1,7 @@
 """Opt-in capture of the active window's folder or document name on Windows.
 
 Only the applications listed in APPLICATIONS are recorded. The window title of any
-other application is never read, and nothing leaves this computer.
+other application is never read. Nothing here sends data off this computer.
 """
 
 import ctypes
@@ -211,6 +211,9 @@ class SessionRecorder:
             self.started = self.seen = now
 
 
+PREFERENCES = ("enabled", "paused", "use_in_proposals")
+
+
 def _prune(store: ActivityStore, now: datetime) -> None:
     store.delete_sessions(ended_before=now - timedelta(days=RETENTION_DAYS))
 
@@ -237,35 +240,39 @@ class ActivityWatcher:
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def _preferences(self) -> tuple[bool, bool]:
+    def _preferences(self) -> dict[str, bool]:
         path = self.database_path()
         # No database exists until the user turns capture on.
         if not path.is_file():
-            return False, False
+            return dict.fromkeys(PREFERENCES, False)
         with ActivityStore(path) as store:
             _prune(store, datetime.now(timezone.utc))
-            return store.preference("enabled"), store.preference("paused")
+            return {name: store.preference(name) for name in PREFERENCES}
 
     def status(self) -> dict:
-        enabled, paused = self._preferences()
         return {
-            "supported": self.supported, "enabled": enabled, "paused": paused,
+            "supported": self.supported, **self._preferences(),
             "running": self.running, "last_error": self.last_error,
         }
 
-    def configure(self, *, enabled: bool, paused: bool) -> None:
+    def configure(
+        self, *, enabled: bool, paused: bool, use_in_proposals: bool | None = None
+    ) -> None:
+        values = {"enabled": enabled, "paused": paused}
+        if use_in_proposals is not None:
+            values["use_in_proposals"] = use_in_proposals
         with self._lock:
             path = self.database_path()
-            if enabled or path.is_file():
+            if enabled or use_in_proposals or path.is_file():
                 with ActivityStore(path) as store:
-                    store.set_preferences(enabled=enabled, paused=paused)
+                    store.set_preferences(**values)
             self._apply(enabled and not paused)
 
     def resume(self) -> None:
         """Continue capturing after a restart, if the user had turned it on."""
         with self._lock:
-            enabled, paused = self._preferences()
-            self._apply(enabled and not paused)
+            preferences = self._preferences()
+            self._apply(preferences["enabled"] and not preferences["paused"])
 
     def close(self) -> None:
         with self._lock:

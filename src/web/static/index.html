@@ -41,7 +41,7 @@
           <article class="card section-card">
             <div class="section-title"><div><h2>Review a workday</h2><p>Select a date, generate a proposal and make any corrections before approval.</p></div><span class="badge">HUMAN IN THE LOOP</span></div>
             <div class="action-row"><label class="date-field">Work date<input id="work-date" type="date" required></label><button id="load-day" class="button secondary">Load proposal</button><button id="generate" class="button primary">Generate proposal <span>→</span></button></div>
-            <p class="hint">Generation fetches your Microsoft 365 activity and your commits from repositories listed in Projects and, if a review-message operation is configured, sends it to Teams. It does not save hours.</p>
+            <p class="hint">Generation fetches your Microsoft 365 activity, your commits from repositories listed in Projects and, if switched on, captured time. If a review-message operation is configured, the proposal is also sent to Teams. It does not save hours.</p>
             <div class="divider"></div>
             <div class="section-title table-title"><div><h3>Proposed entries</h3><p id="day-description">Load or generate a proposal to begin.</p></div><button id="add-entry" class="button quiet" disabled>+ Add entry</button></div>
             <div class="table-wrap"><table><thead><tr><th>PROJECT</th><th>HOURS</th><th>WORK SUMMARY</th><th>CONFIDENCE</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody id="entries"></tbody></table><div id="empty-entries" class="empty-state">No proposal loaded yet.</div></div>
@@ -85,11 +85,13 @@
         </section>
 
         <section id="activity" class="page" hidden>
-          <div class="heading"><div><p class="eyebrow">DEEP WORK</p><h1>Activity capture</h1><p>See which folders and documents you worked in, stored only on this computer.</p></div><span class="heading-icon">◉</span></div>
+          <div class="heading"><div><p class="eyebrow">DEEP WORK</p><h1>Activity capture</h1><p>See which folders and documents you worked in, recorded on this computer.</p></div><span class="heading-icon">◉</span></div>
           <article class="card section-card">
             <div class="section-title"><div><h2>Window capture</h2><p>Off unless you turn it on. Works only while this application is running.</p></div><span id="activity-badge" class="badge">OFF</span></div>
             <p class="hint">Records the folder or document name of the active window in <span id="activity-apps"></span>. Titles of other applications are never read. No keystrokes, screenshots or web addresses are recorded.</p>
-            <p class="hint">Records are deleted after <span id="activity-retention">14</span> days. They are not used in proposals and are not sent anywhere. On a work computer, check that your employer allows this.</p>
+            <p class="hint">Records are deleted after <span id="activity-retention">14</span> days. On a work computer, check that your employer allows this.</p>
+            <label class="check"><input id="activity-use" type="checkbox"> Use captured time in proposals</label>
+            <p class="hint">When on, generating a proposal sends names matched to a project, with their measured time, to your Azure OpenAI deployment. Meeting time is removed and unmatched names are never sent.</p>
             <div class="action-row"><button id="activity-toggle" class="button primary" disabled>Turn on</button><button id="activity-pause" class="button secondary" disabled>Pause</button><button id="activity-delete" class="button secondary">Delete captured data</button></div>
           </article>
           <article class="card section-card">
@@ -97,7 +99,7 @@
             <div class="action-row"><label class="date-field">Date<input id="activity-date" type="date" required></label><button id="activity-refresh" class="button secondary">Refresh</button></div>
             <div class="divider"></div>
             <div class="table-wrap"><table class="activity-table"><thead><tr><th>APPLICATION</th><th>FOLDER OR DOCUMENT</th><th>TIME</th><th>PROJECT</th></tr></thead><tbody id="activity-items"></tbody></table><div id="empty-activity" class="empty-state">Nothing captured for this date.</div></div>
-            <p class="hint">Choosing a project remembers that name for it. Items under one minute are not listed. Meetings are not subtracted yet.</p>
+            <p class="hint">Choosing a project remembers that name for it. Items under one minute are not listed. Meetings are removed when a proposal is generated, so it can count less time than shown here.</p>
           </article>
         </section>
 

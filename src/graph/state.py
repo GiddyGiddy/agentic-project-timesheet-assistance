@@ -204,5 +204,6 @@ class TimesheetState(TypedDict, total=False):
     raw_events: list[dict[str, Any]]
     raw_chats: list[dict[str, Any]]
     raw_commits: list[dict[str, Any]]
+    raw_local_work: list[dict[str, Any]]
     mapped_entries: list[dict[str, Any]]
     approval_status: Literal["approved", "rejected"] | None
