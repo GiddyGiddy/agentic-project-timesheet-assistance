@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from config.settings import Settings
 from src.database.activity import ActivityStore, Span
 from src.graph.state import Registry
-from src.integrations.activity_summary import match_project, summarize
+from src.integrations.activity_summary import collect_local_work, match_project, summarize
 from src.integrations.local_watcher import (
     ActivityWatcher, Sample, SessionRecorder, parse_window,
 )
@@ -128,6 +128,49 @@ def test_summary_counts_only_the_local_day():
     assert summary["total_minutes"] == 30
 
 
+def test_local_work_is_opt_in_matched_and_excludes_meetings(tmp_path):
+    path = tmp_path / "activity.db"
+    nine = datetime(2026, 11, 16, 9, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+
+    def minutes(value):
+        return nine + timedelta(minutes=value)
+
+    with ActivityStore(path) as store:
+        for label, start, end in (
+            ("billing-service", 0, 150), ("web-shop", 150, 156), ("holiday-photos", 160, 400),
+        ):
+            store.set_end(store.add("VS Code", label, minutes(start)), minutes(end))
+    events = [
+        {"attendee_count": 3, "start": minutes(60).isoformat(), "end": minutes(90).isoformat()},
+        {"attendee_count": 0, "start": minutes(0).isoformat(), "end": minutes(150).isoformat()},
+    ]
+    commits = [
+        {"project_code": "P1", "commit": "during", "at": minutes(30).isoformat()},
+        {"project_code": "P1", "commit": "soon-after", "at": minutes(166).isoformat()},
+        {"project_code": "P1", "commit": "much-later", "at": minutes(400).isoformat()},
+        {"project_code": "P2", "commit": "other-project", "at": minutes(30).isoformat()},
+    ]
+
+    def collect():
+        return collect_local_work(
+            path, make_registry(), "2026-11-16", "Europe/Berlin", events, commits
+        )
+
+    assert collect() == []
+    with ActivityStore(path) as store:
+        store.set_preferences(use_in_proposals=True)
+    assert collect() == [{
+        "project_code": "P1",
+        # 150 minutes minus the 30 minute meeting, plus 6 minutes, to the nearest quarter.
+        "measured_hours": 2.0,
+        "worked_on": [
+            {"application": "VS Code", "name": "billing-service", "minutes": 120},
+            {"application": "VS Code", "name": "web-shop", "minutes": 6},
+        ],
+        "commits": ["during", "soon-after"],
+    }]
+
+
 def test_watcher_records_only_while_enabled_and_not_paused(tmp_path):
     path = tmp_path / "activity.db"
     watcher = ActivityWatcher(
@@ -173,3 +216,11 @@ def test_dashboard_controls_capture_and_deletes_data(tmp_path, monkeypatch):
     assert client.delete("/api/activity", headers=headers).status_code == 200
     assert client.get(f"/api/activity?day={day}", headers=headers).json()["items"] == []
     assert b"billing-service" not in (tmp_path / "activity.db").read_bytes()
+
+    for body, expected in (
+        ({"enabled": False, "use_in_proposals": True}, True),
+        ({"enabled": False}, True),  # Other controls leave the choice alone.
+        ({"enabled": False, "use_in_proposals": False}, False),
+    ):
+        response = client.put("/api/activity", headers=headers, json=body)
+        assert response.json()["use_in_proposals"] is expected

@@ -19,7 +19,9 @@ from src.main import checked_export
 def context(tmp_path, monkeypatch):
     config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"servers": {}, "operations": {}}))
-    settings = Settings(mcp_config_path=config, _env_file=None)
+    settings = Settings(
+        mcp_config_path=config, activity_database_path=tmp_path / "activity.db", _env_file=None,
+    )
     registry = Registry.model_validate({
         "projects": [{"code": "P1", "client": "Client"}],
         "excel": {"sheet_name": "Timesheet", "header_row": 1,

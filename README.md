@@ -15,7 +15,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Work IQ data collection | Verified against a live Microsoft 365 test account: email, calendar and Teams chat collection produced a project-hour proposal that paused for human review. The test appointments were 60 and 45 minutes. |
 | Mapping, approval, SQLite and Excel export | Verified end to end on synthetic data in an isolated sandbox (see [Sample run](#sample-run)). |
 | Git commit signals | Local collection verified against a real repository and in the packaged build. GitHub and GitLab collection verified with real tokens; each matched the local clone. |
-| Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build; Word title parsing checked once. Other applications are tested with sample titles only. Not yet used in proposals. |
+| Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build; Word title parsing checked once. Other applications are tested with sample titles only. Use in proposals is tested with the real model on synthetic days, not yet on real captured days. |
 | Real project registry | Not yet supplied; `config\projects_registry.json` holds an example project. |
 | Corporate Excel template | Not yet supplied; its coordinates are still to be configured. |
 | Teams review message | Disabled. Approval happens in the dashboard or CLI; **Teams replies are not processed**. |
@@ -63,7 +63,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 - **Project registry:** `config\projects_registry.json` is the ground truth for project codes, clients, email domains, Teams channel names, keywords and Git repositories, and holds the Excel layout.
 - **Monthly export:** approved entries are written to a new workbook copied from the template. If the template is missing, a basic one is generated from the configured layout and project codes. Existing formulas are preserved and existing workbooks are never overwritten. Unfinished daily workflows block the export.
 - **Scheduler:** optional in-process schedule for the daily proposal and the month-end export.
-- **Activity capture:** optional, off by default, local record of which [folders and documents](#activity-capture) you worked in. It does not yet affect proposals.
+- **Activity capture:** optional, off by default, local record of which [folders and documents](#activity-capture) you worked in. A separate switch lets proposals use it.
 
 ## Agentic AI
 
@@ -75,7 +75,7 @@ Deterministic code makes the decisions that must be exact. The language model on
 
 | Aspect | Behaviour |
 |---|---|
-| Input | The day's activity records (email, meeting and chat metadata, and commit subjects) and the project registry. |
+| Input | The day's activity records (email, meeting and chat metadata, commit subjects and, if switched on, measured time) and the project registry. |
 | Output | Structured entries: `project_code`, `hours`, `summary`, `confidence`. |
 | Estimation | Uses meeting durations where provided, deduplicates overlaps, estimates unscheduled work conservatively, and omits activity that cannot be mapped to a registered project. |
 | Validation | Only registered project codes, hours in 0.25 steps, at most 24 hours per day. Invalid output fails the run. |
@@ -130,7 +130,9 @@ Windows only, and off until you select **Turn on** under **Activity capture** in
 - **Idle time:** after 5 minutes without keyboard or mouse input, recording stops and the idle time is removed.
 - **Projects:** a name is matched by **Folders and documents** (`workspaces`), then repository folder name, then keywords. If two projects match, it stays unassigned. Choosing a project in the captured-time table remembers the name.
 - **Storage:** `data\activity.db` (`ACTIVITY_DATABASE_PATH`), unencrypted, separate from the timesheet database and not copied by `import-data`. Records are deleted after 14 days, or at once with **Delete captured data**.
-- **Not used yet:** captured time appears in the dashboard only. It is not sent to Azure OpenAI or anywhere else, does not affect proposals, and meetings are not subtracted.
+- **In proposals:** off until you tick **Use captured time in proposals**, separately from capture itself. Generating a proposal then takes the day's time for names that match a project, removes meetings with other attendees, rounds each project to a quarter hour and sends that with the names to your Azure OpenAI deployment, which books it. Unmatched names are never sent. Commits made during, or within 15 minutes of, measured work on the same project add no time of their own.
+- **Check the hours:** the model assigns them. It booked the measured time exactly in repeated synthetic tests, but that is not guaranteed.
+- **What is kept:** names sent for a proposal are also stored with the workflow checkpoint and, after approval, the audit record. **Delete captured data** does not remove those copies.
 - **Limits:** it records only while the application runs and does not start with Windows. Each switch of window is accurate to a few seconds. A customised VS Code `window.title` is not recognised. Reading without input for more than 5 minutes counts as idle.
 - **At work:** software that can monitor performance may need a works agreement (in Germany, §87(1) no. 6 BetrVG) and a data protection impact assessment. Opt-in and local storage do not settle this.
 
@@ -140,7 +142,7 @@ Windows only, and off until you select **Turn on** under **Activity capture** in
 - **Secrets:** repository development uses plaintext `.env` or process environment variables; protect `.env` with OS permissions. Windows profiles can save service settings using user-scoped DPAPI. The profile setup form accepts a key but the API never returns it, even masked. Environment variables override saved settings; environment-controlled fields are read-only in setup. Nothing copies development credentials into a profile.
 - **Protection boundary:** DPAPI normally requires the original Windows account and computer. It does not isolate the key from other programs running as that account, or encrypt SQLite/workbooks. No Microsoft 365 sign-in tokens or unused client secrets are saved.
 - **Microsoft 365 tokens:** held in process memory and lost on restart. No client secret is used.
-- **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. For commits, only the project code, repository name, time and first line of the message (up to 200 characters) are sent; never code, diffs, file paths, message bodies or author addresses. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
+- **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. For commits, only the project code, repository name, time and first line of the message (up to 200 characters) are sent; never code, diffs, file paths, message bodies or author addresses. If **Use captured time in proposals** is on, project-matched folder and document names and their measured time are sent too. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
 - **Local retention:** approved entries, activity audit payloads, workflow checkpoints and any [captured activity](#activity-capture) are stored in unencrypted SQLite files. Protect the working directory, backups and generated workbooks with OS access controls and encryption.
 - **Least privilege:** the app only reads Microsoft 365 data. See [Known gaps](#known-gaps-and-follow-up-work) for the unused write permission it still requests.
 - **Billing:** Work IQ API calls consume Copilot Credits and the Azure OpenAI deployment is billed per token. Use spending limits during testing.

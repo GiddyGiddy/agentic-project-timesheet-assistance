@@ -63,6 +63,7 @@ class ActivityInput(BaseModel):
 
     enabled: bool
     paused: bool = False
+    use_in_proposals: bool | None = None
 
 
 async def _limited_body(request: Request, maximum: int) -> bytes:
@@ -434,7 +435,9 @@ def create_app(
     def update_activity(data: ActivityInput):
         if data.enabled and not watcher.supported:
             raise HTTPException(400, "Activity capture is available on Windows only")
-        watcher.configure(enabled=data.enabled, paused=data.paused)
+        watcher.configure(
+            enabled=data.enabled, paused=data.paused, use_in_proposals=data.use_in_proposals
+        )
         return watcher.status()
 
     @app.delete("/api/activity")

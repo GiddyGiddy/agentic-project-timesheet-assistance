@@ -8,6 +8,7 @@ from src.agents.mapper_agent import map_activities, validate_entries
 from src.agents.review_agent import await_review, send_review
 from src.database.repository import Repository
 from src.graph.state import Registry, TimesheetState
+from src.integrations.activity_summary import collect_local_work
 from src.integrations.git_signals import collect_commits
 from src.integrations.mcp_client import MCPClient
 
@@ -21,7 +22,13 @@ def build_workflow(settings: Settings, registry: Registry, repository: Repositor
         commits = await collect_commits(
             registry, client.call_tool, state["target_date"], settings.timezone
         )
-        return {**await ingest(state, client, settings.timezone), "raw_commits": commits}
+        activities = await ingest(state, client, settings.timezone)
+        # Last, because meeting times from the calendar are removed from measured work.
+        local_work = collect_local_work(
+            settings.activity_database_path, registry, state["target_date"],
+            settings.timezone, activities["raw_events"], commits,
+        )
+        return {**activities, "raw_commits": commits, "raw_local_work": local_work}
 
     async def mapper_node(state: TimesheetState) -> dict:
         return await map_activities(state, registry, settings)
@@ -41,6 +48,7 @@ def build_workflow(settings: Settings, registry: Registry, repository: Repositor
                 "events": state["raw_events"],
                 "chats": state["raw_chats"],
                 "commits": state.get("raw_commits", []),
+                "local_work": state.get("raw_local_work", []),
             },
         )
         return {}

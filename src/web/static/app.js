@@ -387,6 +387,7 @@ function renderActivityState(data) {
   $("#activity-toggle").disabled = !data.supported;
   $("#activity-pause").textContent = data.paused ? "Resume" : "Pause";
   $("#activity-pause").disabled = !data.enabled;
+  $("#activity-use").checked = data.use_in_proposals;
   $("#recording-pill").hidden = !data.running;
 }
 
@@ -440,8 +441,10 @@ async function refreshActivity() {
   $("#empty-activity").hidden = data.items.length > 0;
 }
 
-async function setActivity(enabled, paused) {
-  await api("/api/activity", {method: "PUT", body: JSON.stringify({enabled, paused})});
+async function setActivity(enabled, paused, useInProposals = null) {
+  await api("/api/activity", {
+    method: "PUT", body: JSON.stringify({enabled, paused, use_in_proposals: useInProposals}),
+  });
   await refreshActivity();
 }
 
@@ -481,9 +484,18 @@ $("#download-month").addEventListener("click", handle(async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }));
 $("#activity-toggle").addEventListener("click", handle(async () => {
-  if (!activity.enabled && !confirm(`Record folder and document names from ${$("#activity-apps").textContent} while this application runs? They stay on this computer.`)) return;
+  if (!activity.enabled && !confirm(`Record folder and document names from ${$("#activity-apps").textContent} while this application runs? They stay on this computer unless you also use captured time in proposals.`)) return;
   await setActivity(!activity.enabled, false);
   notice(activity.enabled ? "Activity capture is on." : "Activity capture is off.");
+}));
+$("#activity-use").addEventListener("change", handle(async () => {
+  const box = $("#activity-use");
+  if (box.checked && !confirm("Send folder and document names that match a project, with their measured time, to your Azure OpenAI deployment when generating proposals?")) {
+    box.checked = false;
+    return;
+  }
+  await setActivity(activity.enabled, activity.paused, box.checked);
+  notice(box.checked ? "Captured time will be used in new proposals." : "Captured time will not be used in proposals.");
 }));
 $("#activity-pause").addEventListener("click", handle(() => setActivity(true, !activity.paused)));
 $("#activity-delete").addEventListener("click", handle(async () => {

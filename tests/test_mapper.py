@@ -70,7 +70,13 @@ async def test_mapper_passes_activities_and_validates_result(monkeypatch, regist
              "at": "2026-11-15T10:00:00+01:00", "subject": "Add invoice export"},
             {"project_code": "P1", "repository": "api", "commit": "def456",
              "at": "2026-11-15T14:00:00+01:00", "subject": "Fix totals"},
+            {"project_code": "P1", "repository": "api", "commit": "ghi789",
+             "at": "2026-11-15T15:00:00+01:00", "subject": "Measured change"},
         ],
+        "raw_local_work": [{
+            "project_code": "P1", "measured_hours": 1.5, "commits": ["ghi789"],
+            "worked_on": [{"application": "Word", "name": "Plan for 8 hours.docx", "minutes": 90}],
+        }],
     }, registry, settings)
     assert "client discussion" in observed["payload"]
     assert json.loads(observed["payload"])["emails"][0]["preview"] == (
@@ -81,4 +87,8 @@ async def test_mapper_passes_activities_and_validates_result(monkeypatch, regist
     assert [
         commit["subject"] for commit in json.loads(observed["payload"])["commits"]
     ] == ["Fix totals"]
+    assert json.loads(observed["payload"])["local_work"] == [{
+        "project_code": "P1", "measured_hours": 1.5, "commit_subjects": ["Measured change"],
+        "worked_on": [{"application": "Word", "name": "Plan for [duration].docx", "minutes": 90}],
+    }]
     assert [entry["hours"] for entry in result["mapped_entries"]] == [0.75]

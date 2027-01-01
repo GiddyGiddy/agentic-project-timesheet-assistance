@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from config.settings import Settings
 from src.graph.prompts import MAPPER_SYSTEM_PROMPT
 from src.graph.state import Entry, MappedEntries, Registry, TimesheetState
+from src.integrations.activity_summary import meeting_intervals
 
 # Durations written in evidence text, which the model would otherwise book as hours.
 DURATION_TEXT = re.compile(
@@ -39,18 +40,33 @@ def validate_entries(entries: list[dict], registry: Registry) -> list[Entry]:
     return validated
 
 
-def _during_meeting(committed_at: str, events: list[dict]) -> bool:
+def _during_meeting(committed_at: str, meetings: list[tuple[datetime, datetime]]) -> bool:
     at = datetime.fromisoformat(committed_at)
-    for event in events:
-        # Solo blocks, such as focus time, are not meetings.
-        if not event.get("attendee_count") or event.get("is_all_day"):
-            continue
-        try:
-            if datetime.fromisoformat(event["start"]) <= at <= datetime.fromisoformat(event["end"]):
-                return True
-        except (KeyError, TypeError, ValueError):
-            continue  # Other connectors may not provide comparable times.
-    return False
+    return any(start <= at <= end for start, end in meetings)
+
+
+def _commit_evidence(state: TimesheetState) -> list[dict]:
+    """Commits that add time of their own, not already covered by a meeting or measured work."""
+    meetings = meeting_intervals(state["raw_events"])
+    measured = {sha for work in state.get("raw_local_work", []) for sha in work["commits"]}
+    return [
+        {key: commit[key] for key in ("project_code", "repository", "at", "subject")}
+        for commit in state.get("raw_commits", [])
+        if commit.get("commit") not in measured and not _during_meeting(commit["at"], meetings)
+    ]
+
+
+def _local_work_evidence(state: TimesheetState) -> list[dict]:
+    subjects = {commit["commit"]: commit["subject"] for commit in state.get("raw_commits", [])}
+    return [
+        {
+            "project_code": work["project_code"],
+            "measured_hours": work["measured_hours"],
+            "worked_on": work["worked_on"],
+            "commit_subjects": [subjects[sha] for sha in work["commits"] if sha in subjects],
+        }
+        for work in state.get("raw_local_work", [])
+    ]
 
 
 async def map_activities(
@@ -74,12 +90,8 @@ async def map_activities(
         "emails": _redact_durations(state["raw_emails"]),
         "events": _redact_durations(state["raw_events"]),
         "chats": _redact_durations(state["raw_chats"]),
-        "commits": _redact_durations([
-            {key: commit[key] for key in ("project_code", "repository", "at", "subject")}
-            for commit in state.get("raw_commits", [])
-            # The meeting already accounts for this time, so it cannot be booked twice.
-            if not _during_meeting(commit["at"], state["raw_events"])
-        ]),
+        "commits": _redact_durations(_commit_evidence(state)),
+        "local_work": _redact_durations(_local_work_evidence(state)),
     }
     result = await model.with_structured_output(
         MappedEntries, method="function_calling"
