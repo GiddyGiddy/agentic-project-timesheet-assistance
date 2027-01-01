@@ -20,10 +20,12 @@ from mcp.types import CallToolResult
 from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 
 from config.settings import Settings
-from src.integrations.workiq_auth import WORKIQ_URL, get_workiq_auth
+from src.integrations.graph_collector import GraphCollector
+from src.integrations.workiq_auth import WORKIQ_URL, get_graph_auth, get_workiq_auth
 from src.integrations.workiq_collector import WorkIQCollector
 
 TOOL_CACHE_SECONDS = 1200
+M365_OPERATIONS = ("emails", "events", "chats")
 
 
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -120,6 +122,7 @@ class MCPClient:
         if env.get("GITLAB_URL"):
             env["GITLAB_URL"] = env["GITLAB_URL"].rstrip("/")
         self.operations = config["operations"]
+        self.m365_source = settings.m365_source
         self.workiq_servers = set()
         self.optional_servers = set()
         self.unavailable: dict[str, str] = {}
@@ -186,6 +189,9 @@ class MCPClient:
         return tools
 
     def operation_disabled(self, operation: str) -> bool:
+        # The Teams review message is sent through Work IQ; other sources are read-only.
+        if operation == "send_review" and self.m365_source != "workiq":
+            return True
         return bool(self.operations.get(operation, {}).get("disabled"))
 
     async def _execute(
@@ -216,6 +222,14 @@ class MCPClient:
         return await self._execute(server, tool_name, args, f"{server} {tool_name}")
 
     async def call(self, operation: str, substitutions: dict[str, str]) -> Any:
+        # The chosen source overrides the MCP file, so existing profiles need no edits.
+        if operation in M365_OPERATIONS and self.m365_source != "workiq":
+            if self.m365_source == "none":
+                return []
+            collector = GraphCollector(
+                lambda: asyncio.to_thread(lambda: get_graph_auth().token())
+            )
+            return await collector.collect(operation, substitutions)
         definition = self.operations.get(operation)
         if not definition or definition.get("disabled") or not definition.get("server"):
             raise ValueError(f"MCP operation '{operation}' is not configured")

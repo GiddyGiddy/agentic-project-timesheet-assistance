@@ -3,7 +3,7 @@ import os
 import sys
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import SecretStr, field_validator, model_validator
@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     client_id: str | None = None
     client_secret: SecretStr | None = None
     timesheet_data_dir: Path | None = None
+    m365_source: Literal["workiq", "graph", "none"] = "workiq"
     timezone: str = "Europe/Berlin"
     database_url: str = "sqlite:///data/timesheet.db"
     checkpoint_path: Path = Path("data/checkpoints.db")
@@ -110,6 +111,11 @@ class Settings(BaseSettings):
                 self.database_url = url.set(database=str((root / database).resolve())).render_as_string()
         self.timesheet_data_dir = root
         return self
+
+    @field_validator("m365_source", mode="before")
+    @classmethod
+    def normalised_source(cls, value: object) -> object:
+        return (value.strip().lower() or "workiq") if isinstance(value, str) else value
 
     @field_validator("timezone")
     @classmethod

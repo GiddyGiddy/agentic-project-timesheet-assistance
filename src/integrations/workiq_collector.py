@@ -105,6 +105,12 @@ def _addresses(values: list[dict[str, Any]] | None) -> list[str]:
 
 
 class WorkIQCollector:
+    service = "Work IQ"
+
+    @property
+    def chat_page_size(self) -> int:
+        return CHAT_MESSAGE_CAP
+
     def __init__(self, invoke: Invoke, max_requests: int = MAX_REQUESTS):
         self.invoke = invoke
         self.max_requests = max_requests
@@ -219,7 +225,7 @@ class WorkIQCollector:
             })
         return records
 
-    async def _chats(self, start, end, zone) -> list[dict[str, Any]]:
+    async def _list_chats(self, start) -> list[dict[str, Any]]:
         listing = await self._get("/me/chats?" + _query({
             "$select": "id,topic,chatType",
             "$expand": "lastMessagePreview",
@@ -229,13 +235,16 @@ class WorkIQCollector:
         }), "Teams chats")
         chats = listing.get("value")
         if not isinstance(chats, list):
-            raise ValueError("Work IQ returned an unexpected Teams chat list")
+            raise ValueError(f"{self.service} returned an unexpected Teams chat list")
         if "@odata.nextLink" in listing or len(chats) >= CHAT_LIST_CAP:
             raise IncompleteCollectionError(
                 "More Teams chats were active than can be listed completely"
             )
+        return chats
+
+    async def _chats(self, start, end, zone) -> list[dict[str, Any]]:
         records = []
-        for chat in chats:
+        for chat in await self._list_chats(start):
             chat_id = chat.get("id")
             if not chat_id:
                 continue
@@ -246,15 +255,17 @@ class WorkIQCollector:
                 path = f"/me/chats/{quote(chat_id, safe=':@.-_')}/messages?" + _query({
                     "$filter": f"createdDateTime lt {_stamp(cursor)}",
                     "$orderby": "createdDateTime desc",
-                    "$top": CHAT_MESSAGE_CAP,
+                    "$top": self.chat_page_size,
                 })
                 data = await self._get(path, "Teams chat messages")
                 items = data.get("value")
                 if not isinstance(items, list):
-                    raise ValueError("Work IQ returned an unexpected Teams chat messages list")
+                    raise ValueError(f"{self.service} returned an unexpected Teams chat messages list")
                 if not items:
                     if "@odata.nextLink" in data:
-                        raise IncompleteCollectionError("Work IQ returned an empty, incomplete Teams message window")
+                        raise IncompleteCollectionError(
+                            f"{self.service} returned an empty, incomplete Teams message window"
+                        )
                     break
                 timestamps = [_parse_time(item["createdDateTime"]) for item in items]
                 for item, created in zip(items, timestamps):
@@ -277,7 +288,7 @@ class WorkIQCollector:
                         "preview": _clip((item.get("body") or {}).get("content")),
                     })
                 oldest = min(timestamps)
-                if oldest < start or (len(items) < CHAT_MESSAGE_CAP and "@odata.nextLink" not in data):
+                if oldest < start or (len(items) < self.chat_page_size and "@odata.nextLink" not in data):
                     break
                 # Only lt is supported. Overlap the oldest timestamp so ties are not lost.
                 next_cursor = oldest + timedelta(microseconds=1)

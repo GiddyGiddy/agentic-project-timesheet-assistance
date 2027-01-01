@@ -63,7 +63,7 @@ def test_setup_does_not_expose_or_modify_environment(dashboard, tmp_path, monkey
     env_file = tmp_path / ".env"
     env_file.write_text("KEEP_ME=unchanged\n", encoding="utf-8")
     response = client.get("/api/setup", headers=headers)
-    assert set(response.json()) == {"mcp_operations"}
+    assert set(response.json()) == {"m365_source", "mcp_operations"}
     assert "example.invalid" not in response.text
     assert "test-key-not-real" not in response.text
     assert "test-secret-not-real" not in response.text
@@ -91,7 +91,31 @@ def test_workiq_dashboard_sign_in_does_not_expose_tokens(dashboard, monkeypatch)
     monkeypatch.setattr("src.web.app.MCPClient", FakeMCP)
     assert client.post("/api/workiq/sign-in").status_code == 403
     response = client.post("/api/workiq/sign-in", headers=headers)
-    assert response.json() == {"connected": True, "tools": ["fetch"]}
+    assert response.json() == {"connected": True, "source": "workiq", "tools": ["fetch"]}
+
+
+def test_graph_sign_in_checks_access_and_none_needs_no_sign_in(dashboard, monkeypatch):
+    client, _, _ = dashboard
+    headers = {"X-Timesheet-Token": "private-token"}
+    checked = []
+
+    class FakeAuth:
+        def sign_in(self):
+            checked.append("signed in")
+
+    async def check_access(self):
+        checked.append("checked")
+
+    monkeypatch.setattr("src.web.app.get_graph_auth", lambda: FakeAuth())
+    monkeypatch.setattr("src.web.app.GraphCollector.check_access", check_access)
+    monkeypatch.setenv("M365_SOURCE", "graph")
+    assert client.post("/api/workiq/sign-in", headers=headers).json()["source"] == "graph"
+    assert checked == ["signed in", "checked"]
+    assert client.get("/api/setup", headers=headers).json()["mcp_operations"] == {
+        "emails": True, "events": True, "chats": True, "send_review": False,
+    }
+    monkeypatch.setenv("M365_SOURCE", "none")
+    assert client.post("/api/workiq/sign-in", headers=headers).status_code == 400
 
 
 def test_registry_is_validated(dashboard):

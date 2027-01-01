@@ -5,10 +5,14 @@ import sys
 import tempfile
 from ctypes import wintypes
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, HttpUrl, SecretStr, ValidationError, field_validator,
+    model_validator,
+)
 
 SETTINGS_FILE = "service-settings.dpapi"
 
@@ -20,9 +24,21 @@ class UserConfiguration(BaseModel):
     azure_openai_deployment_name: str = Field(min_length=1, max_length=128)
     azure_openai_api_version: str = Field(default="2024-10-21", pattern=r"^\d{4}-\d{2}-\d{2}(?:-preview)?$")
     azure_openai_api_key: SecretStr | None = Field(default=None, max_length=8192)
-    tenant_id: UUID
-    client_id: UUID
+    m365_source: Literal["workiq", "graph", "none"] = "workiq"
+    tenant_id: UUID | None = None
+    client_id: UUID | None = None
     timezone: str = Field(default="Europe/Berlin", max_length=128)
+
+    @field_validator("tenant_id", "client_id", mode="before")
+    @classmethod
+    def blank_id(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def ids_for_microsoft_365(self) -> "UserConfiguration":
+        if self.m365_source != "none" and not (self.tenant_id and self.client_id):
+            raise ValueError("Provide tenant and client IDs, or choose no Microsoft 365 data")
+        return self
 
     @field_validator("azure_openai_endpoint")
     @classmethod
