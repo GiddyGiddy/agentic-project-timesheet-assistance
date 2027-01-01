@@ -23,6 +23,12 @@ class Project(BaseModel):
     channels: list[str] = []
     keywords: list[str] = []
     repositories: list[str] = []
+    workspaces: list[str] = []
+
+    @field_validator("workspaces")
+    @classmethod
+    def clean_workspaces(cls, workspaces: list[str]) -> list[str]:
+        return [value.strip() for value in workspaces if value.strip()]
 
     @field_validator("repositories")
     @classmethod
@@ -146,12 +152,16 @@ class Registry(BaseModel):
         codes = [project.code for project in projects]
         if len(set(codes)) != len(codes):
             raise ValueError("Project codes must be unique")
-        owners: dict[str, str] = {}
-        for project in projects:
-            for repository in project.repositories:
-                key = repository.rstrip("\\/").casefold()
-                if owners.setdefault(key, project.code) != project.code:
-                    raise ValueError("A repository can belong to only one project")
+        for field, message in (
+            ("repositories", "A repository can belong to only one project"),
+            ("workspaces", "A folder or document can belong to only one project"),
+        ):
+            owners: dict[str, str] = {}
+            for project in projects:
+                for value in getattr(project, field):
+                    key = value.rstrip("\\/").casefold()
+                    if owners.setdefault(key, project.code) != project.code:
+                        raise ValueError(message)
         return projects
 
     @field_validator("git_authors")

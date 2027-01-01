@@ -55,9 +55,10 @@ function switchTab(name) {
   $$(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.tab === name));
   $("#breadcrumb").textContent = {
     daily: "DAILY REVIEW", monthly: "MONTHLY EXPORT", scheduler: "SCHEDULER",
-    projects: "PROJECTS", settings: "SETUP & INTEGRATIONS",
+    activity: "ACTIVITY CAPTURE", projects: "PROJECTS", settings: "SETUP & INTEGRATIONS",
   }[name];
   if (name === "scheduler") refreshScheduler().catch(error => notice(error.message, true));
+  if (name === "activity") refreshActivity().catch(error => notice(error.message, true));
 }
 $$("[data-tab]").forEach(button => button.addEventListener("click", () => switchTab(button.dataset.tab)));
 $(".brand").addEventListener("click", () => switchTab("daily"));
@@ -157,6 +158,8 @@ function addProject(project = {}) {
     projectField("Keywords", "keywords", project.keywords, "Keywords separated by commas"),
     projectField("Git repositories", "repositories", project.repositories,
       "C:\\code\\app, github:owner/repo, gitlab:group/project"),
+    projectField("Folders and documents", "workspaces", project.workspaces,
+      "Names shown in Activity capture"),
   );
   card.append(header, fields);
   $("#project-list").append(card);
@@ -172,7 +175,7 @@ function readProjects() {
     const project = {};
     $$("[data-key]", card).forEach(input => {
       const value = input.value.trim();
-      project[input.dataset.key] = ["domains", "channels", "keywords", "repositories"].includes(input.dataset.key)
+      project[input.dataset.key] = ["domains", "channels", "keywords", "repositories", "workspaces"].includes(input.dataset.key)
         ? value.split(",").map(item => item.trim()).filter(Boolean)
         : value;
     });
@@ -374,6 +377,74 @@ async function schedulerAction(action) {
   }
 }
 
+let activity = null;
+
+function renderActivityState(data) {
+  activity = data;
+  $("#activity-badge").textContent = !data.supported ? "WINDOWS ONLY" : !data.enabled ? "OFF"
+    : data.paused ? "PAUSED" : data.running ? "RECORDING" : "STOPPED";
+  $("#activity-toggle").textContent = data.enabled ? "Turn off" : "Turn on";
+  $("#activity-toggle").disabled = !data.supported;
+  $("#activity-pause").textContent = data.paused ? "Resume" : "Pause";
+  $("#activity-pause").disabled = !data.enabled;
+  $("#recording-pill").hidden = !data.running;
+}
+
+async function assignProject(label, code) {
+  const latest = await api("/api/registry");
+  const name = label.toLowerCase();
+  const projects = latest.projects.map(project => {
+    const workspaces = (project.workspaces || []).filter(value => value.toLowerCase() !== name);
+    return {...project, workspaces: project.code === code ? [...workspaces, label] : workspaces};
+  });
+  await api("/api/registry", {method: "PUT", body: JSON.stringify({...latest, projects})});
+  registry = await api("/api/registry");
+  renderProjects(registry.projects);
+  await refreshActivity();
+  notice(`"${label}" now counts towards ${code}.`);
+}
+
+function activityRow(item) {
+  const row = node("tr");
+  const project = node("td");
+  if (item.label) {
+    const select = node("select");
+    select.setAttribute("aria-label", `Project for ${item.label}`);
+    if (!item.project_code) select.append(new Option("Not assigned", ""));
+    for (const {code} of registry.projects) select.append(new Option(code, code));
+    select.value = item.project_code || "";
+    select.addEventListener("change", handle(() => assignProject(item.label, select.value)));
+    project.append(select);
+  }
+  const hours = Math.floor(item.minutes / 60);
+  row.append(
+    node("td", "", item.application),
+    node("td", "", item.label || "Unrecognised window title"),
+    node("td", "", hours ? `${hours}h ${item.minutes % 60}m` : `${item.minutes}m`),
+    project,
+  );
+  return row;
+}
+
+async function refreshActivity() {
+  const day = $("#activity-date").value;
+  const data = await api(day ? `/api/activity?day=${encodeURIComponent(day)}` : "/api/activity");
+  renderActivityState(data);
+  $("#activity-date").value = data.date;
+  $("#activity-apps").textContent = data.applications.join(", ");
+  $("#activity-retention").textContent = data.retention_days;
+  const assigned = data.items.filter(item => item.project_code).reduce((sum, item) => sum + item.minutes, 0);
+  $("#activity-total").textContent = `${data.total_minutes} min captured, ${assigned} min assigned to projects.`
+    + (data.last_error ? ` Capture is failing (${data.last_error}).` : "");
+  $("#activity-items").replaceChildren(...data.items.map(activityRow));
+  $("#empty-activity").hidden = data.items.length > 0;
+}
+
+async function setActivity(enabled, paused) {
+  await api("/api/activity", {method: "PUT", body: JSON.stringify({enabled, paused})});
+  await refreshActivity();
+}
+
 $("#work-date").value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 $("#export-month").value = $("#work-date").value.slice(0, 7);
 $("#work-date").addEventListener("change", resetDay);
@@ -409,6 +480,20 @@ $("#download-month").addEventListener("click", handle(async () => {
   document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }));
+$("#activity-toggle").addEventListener("click", handle(async () => {
+  if (!activity.enabled && !confirm(`Record folder and document names from ${$("#activity-apps").textContent} while this application runs? They stay on this computer.`)) return;
+  await setActivity(!activity.enabled, false);
+  notice(activity.enabled ? "Activity capture is on." : "Activity capture is off.");
+}));
+$("#activity-pause").addEventListener("click", handle(() => setActivity(true, !activity.paused)));
+$("#activity-delete").addEventListener("click", handle(async () => {
+  if (!confirm("Permanently delete all captured activity? Project assignments and timesheet entries are kept.")) return;
+  await api("/api/activity", {method: "DELETE"});
+  await refreshActivity();
+  notice("Captured activity deleted.");
+}));
+$("#activity-refresh").addEventListener("click", handle(refreshActivity));
+$("#activity-date").addEventListener("change", handle(refreshActivity));
 $("#scheduler-start").addEventListener("click", handle(() => schedulerAction("start")));
 $("#scheduler-stop").addEventListener("click", handle(() => schedulerAction("stop")));
 $("#scheduler-refresh").addEventListener("click", handle(refreshScheduler));
@@ -523,6 +608,7 @@ async function initialize() {
     renderProjects(registry.projects);
     $("#git-authors").value = registry.git_authors.join(", ");
     renderExcel(registry.excel);
+    renderActivityState(await api("/api/activity"));
     if (setup.profile_setup && (!setup.profile_setup.services_configured || !setup.profile_setup.template_available)) {
       switchTab("settings");
     }
