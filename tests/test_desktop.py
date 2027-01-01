@@ -13,7 +13,10 @@ import pytest
 
 from config.settings import Settings
 from config.user_settings import read_protected_file, write_protected_file
-from src.desktop import DesktopSession, SESSION_FILE, _open_browser, _profile_lock, _reopen_existing, run_desktop
+from src.desktop import (
+    DesktopSession, SESSION_FILE, _open_browser, _profile_lock, _reopen_existing, _tray_icon,
+    run_desktop,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows locking and DPAPI")
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -40,7 +43,10 @@ def open_browser(url):
     return True
 
 desktop.webbrowser.open = open_browser
-desktop.run_desktop(port=int(os.environ.get("TEST_DESKTOP_PORT", "0")))
+desktop.run_desktop(
+    port=int(os.environ.get("TEST_DESKTOP_PORT", "0")),
+    background=os.environ.get("TEST_DESKTOP_BACKGROUND") == "1",
+)
 """
 
 
@@ -65,10 +71,11 @@ def children(tmp_path):
         environment.pop(field.upper(), None)
     environment["TIMESHEET_DATA_DIR"] = str(tmp_path)
 
-    def start(port=0):
+    def start(port=0, *, background=False):
         process = subprocess.Popen(
             [sys.executable, "-c", CHILD], cwd=REPOSITORY,
-            env={**environment, "TEST_DESKTOP_PORT": str(port)},
+            env={**environment, "TEST_DESKTOP_PORT": str(port),
+                 "TEST_DESKTOP_BACKGROUND": "1" if background else "0"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         processes.append(process)
@@ -140,6 +147,29 @@ def test_real_launcher_reopens_exits_preserves_profile_and_recovers_after_crash(
     assert not (tmp_path / "run" / SESSION_FILE).exists()
     log = (tmp_path / "run" / "desktop.log").read_text()
     assert all(item.token.get_secret_value() not in log for item in (session, restarted, recovered))
+
+
+def test_background_start_opens_no_browser_and_obeys_the_tray_actions(tmp_path, children):
+    first = children(background=True)
+    path = tmp_path / "run" / SESSION_FILE
+    deadline = time.monotonic() + 30
+    while not path.exists() and time.monotonic() < deadline:
+        assert first.poll() is None
+        time.sleep(0.05)
+    session = DesktopSession.model_validate_json(read_protected_file(path))
+    assert request(session)[0] == 200
+
+    duplicate = children(background=True)
+    assert duplicate.wait(timeout=30) == 0
+    assert not (tmp_path / "browser-opened.txt").exists()
+
+    actions = _tray_icon(None, session, announce=False).actions
+    actions["pause"]()
+    status = request(session, path="/api/activity")[1]
+    assert status["enabled"] and status["paused"] and not status["running"]
+    actions["exit"]()
+    assert first.wait(timeout=15) == 0
+    assert not path.exists()
 
 
 def test_unrelated_port_is_not_reused_or_stopped(tmp_path, children):

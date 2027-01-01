@@ -93,6 +93,12 @@
             <label class="check"><input id="activity-use" type="checkbox"> Use captured time in proposals</label>
             <p class="hint">When on, generating a proposal sends names matched to a project, with their measured time, to your Azure OpenAI deployment. Meeting time is removed and unmatched names are never sent.</p>
             <div class="action-row"><button id="activity-toggle" class="button primary" disabled>Turn on</button><button id="activity-pause" class="button secondary" disabled>Pause</button><button id="activity-delete" class="button secondary">Delete captured data</button></div>
+            <div id="startup" hidden>
+              <div class="divider"></div>
+              <label id="startup-label" class="check"><input id="startup-toggle" type="checkbox"> Start with Windows</label>
+              <p id="startup-hint" class="hint"></p>
+              <button id="startup-settings" class="button secondary" hidden>Open Windows startup settings</button>
+            </div>
           </article>
           <article class="card section-card">
             <div class="section-title"><div><h2>Captured time</h2><p id="activity-total">Choose a date.</p></div></div>

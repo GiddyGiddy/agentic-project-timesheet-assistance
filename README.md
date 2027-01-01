@@ -16,11 +16,11 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Mapping, approval, SQLite and Excel export | Verified end to end on synthetic data in an isolated sandbox (see [Sample run](#sample-run)). |
 | Direct Microsoft Graph source | Verified against a live Microsoft 365 test account: email, calendar and Teams chat records were identical to Work IQ on three days, and one meeting went from proposal through approval to Excel. Paging, throttling and large chat lists are tested with simulated responses only. |
 | Git commit signals | Local collection verified against a real repository and in the packaged build. GitHub and GitLab collection verified with real tokens; each matched the local clone. |
-| Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build; Word title parsing checked once. Other applications are tested with sample titles only. Use in proposals is tested with the real model on synthetic days, not yet on real captured days. |
+| Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build and the installed MSIX; Word title parsing checked once. Other applications are tested with sample titles only. Use in proposals is tested with the real model on synthetic days, not yet on real captured days. |
 | Real project registry | Not yet supplied; `config\projects_registry.json` holds an example project. |
 | Corporate Excel template | Not yet supplied; its coordinates are still to be configured. |
 | Teams review message | Disabled. Approval happens in the dashboard or CLI; **Teams replies are not processed**. |
-| Windows desktop readiness | Per-user setup, DPAPI-protected settings, browser launcher, single-instance reopening and graceful exit are implemented. Standalone x64 builds pass isolated offline smoke tests. A locally signed Preview was installed, launched and upgraded on one machine; clean-machine and real-data upgrade testing and trusted release signing remain pending. |
+| Windows desktop readiness | Per-user setup, DPAPI-protected settings, browser launcher, notification-area icon, opt-in start with Windows, single-instance reopening and graceful exit are implemented. Standalone x64 builds pass isolated offline smoke tests. A locally signed Preview was installed, launched and upgraded on one machine; a start at actual Windows sign-in, clean-machine and real-data upgrade testing and trusted release signing remain pending. |
 
 ## Solution Architecture
 
@@ -42,7 +42,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 |---|---|---|
 | Web dashboard | `src\web\app.py`, `src\web\static\` | Local-only FastAPI app: review, correct, approve or reject proposals; project registry and Excel layout; profile setup/template upload; monthly export and download; Microsoft 365 sign-in; in-process scheduler. |
 | Protected configuration | `config\user_settings.py` | Validates service settings and atomically saves them using Windows user-scoped DPAPI. |
-| Windows launcher | `src\desktop.py` | Per-profile process lock, protected runtime discovery, browser launch after readiness, rotating local diagnostics and graceful application exit. |
+| Windows launcher | `src\desktop.py`, `src\integrations\tray.py`, `startup.py` | Per-profile process lock, protected runtime discovery, browser launch after readiness, notification-area icon, start with Windows, rotating local diagnostics and graceful application exit. |
 | CLI and scheduler | `src\main.py` | `daily`, `show`, `retry`, `approve`, `reject`, `export`, `schedule`, `m365-check`. APScheduler runs the daily job at 18:00 and the month-end export at 18:30 on the last day. |
 | Workflow | `src\graph\` | LangGraph graph: ingest, map, notify, review (interrupt), save. Shared state and system prompts. |
 | Ingestion agent | `src\agents\ingestion_agent.py` | Calls the configured operations for emails, events and chats over the day window. |
@@ -126,7 +126,7 @@ The two server definitions ship in `config\mcp_servers.json` marked `"optional":
 
 ### Activity capture
 
-Windows only, and off until you select **Turn on** under **Activity capture** in the dashboard. While the application runs, it checks the active window every 5 seconds and records the folder or document name for VS Code, Visual Studio, PyCharm, IntelliJ IDEA, Rider, WebStorm, Word, Excel, PowerPoint, Acrobat and AutoCAD. A red **Recording activity** label shows when it is on.
+Windows only, and off until you select **Turn on** under **Activity capture** in the dashboard. While the application runs, it checks the active window every 5 seconds and records the folder or document name for VS Code, Visual Studio, PyCharm, IntelliJ IDEA, Rider, WebStorm, Word, Excel, PowerPoint, Acrobat and AutoCAD. A red **Recording activity** label shows when it is on; the [desktop launcher](#windows-desktop-launcher) also shows it in the notification area.
 
 - **Not recorded:** titles of other applications are never read. No keystrokes, screenshots or web addresses. A title in an unexpected format is recorded as the application name only.
 - **Idle time:** after 5 minutes without keyboard or mouse input, recording stops and the idle time is removed.
@@ -135,7 +135,7 @@ Windows only, and off until you select **Turn on** under **Activity capture** in
 - **In proposals:** off until you tick **Use captured time in proposals**, separately from capture itself. Generating a proposal then takes the day's time for names that match a project, removes meetings with other attendees, rounds each project to a quarter hour and sends that with the names to your Azure OpenAI deployment, which books it. Unmatched names are never sent. Commits made during, or within 15 minutes of, measured work on the same project add no time of their own.
 - **Check the hours:** the model assigns them. It booked the measured time exactly in repeated synthetic tests, but that is not guaranteed.
 - **What is kept:** names sent for a proposal are also stored with the workflow checkpoint and, after approval, the audit record. **Delete captured data** does not remove those copies.
-- **Limits:** it records only while the application runs and does not start with Windows. Each switch of window is accurate to a few seconds. A customised VS Code `window.title` is not recognised. Reading without input for more than 5 minutes counts as idle.
+- **Limits:** it records only while the application runs; you can [start it with Windows](#windows-desktop-launcher). Each switch of window is accurate to a few seconds. A customised VS Code `window.title` is not recognised. Reading without input for more than 5 minutes counts as idle.
 - **At work:** software that can monitor performance may need a works agreement (in Germany, §87(1) no. 6 BetrVG) and a data protection impact assessment. Opt-in and local storage do not settle this.
 
 ## Security and privacy
@@ -250,9 +250,17 @@ The source equivalent is `.\.venv\Scripts\python.exe -m src.desktop`. Unlike the
 - Another program, a different profile, or a manual development dashboard using `127.0.0.1:8765` produces a startup error. The launcher neither reuses nor stops that service. Do not run a separate CLI scheduler or manual dashboard against the same profile.
 - Windowless startup errors show a Windows error dialog. Application/server warnings and errors go to rotating `run\desktop.log` files under the profile; access logging is disabled. Protect logs and the rest of the profile with OS permissions.
 
+**Notification-area icon.** While the desktop launcher runs, an icon shows the activity capture state: red with a white dot while recording, amber with a pause sign when paused, blue when off and grey if capture is failing. Click it to open the dashboard; right-click for **Open dashboard**, **Pause recording** or **Resume recording**, and **Exit**. Windows may put new icons behind the **^** arrow; drag it onto the taskbar to keep it visible. A start with Windows that finds capture on also shows a notification.
+
+**Start with Windows** is off until you turn it on. The app then starts at sign-in without opening a browser (`--background`) and resumes capture if you left it on. Microsoft 365 sign-in is not restored and the scheduler is not started, so open the dashboard for those.
+
+- **Installed MSIX:** turn on **Timesheet Assistant Preview** under Windows **Settings > Apps > Startup**. **Activity capture** in the dashboard has a button that opens that page.
+- **Standalone ZIP:** tick **Start with Windows** under **Activity capture**. This writes a `TimesheetAssistant` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` pointing at the current folder; untick it before moving or deleting the folder.
+- **From source:** not available.
+
 The existing `timesheet-ui` / `python -m src.web.app` command remains a manual development server: it prints a private URL, does not automatically open a browser, and retains repository storage unless explicitly opted into a profile. Its managed server also supports **Exit application**. Refreshing old browser pages is not a substitute for restarting an older server after code changes.
 
-This launcher is not a Windows service, system-tray app or auto-start registration. MSIX packaging does not replace clean-machine installation and upgrade testing.
+This launcher is not a Windows service. MSIX packaging does not replace clean-machine installation and upgrade testing.
 
 ### Standalone Windows build (unsigned)
 
@@ -362,7 +370,7 @@ Before installing, recipients must verify the checksum and independently confirm
 
 Launch **Timesheet Assistant Preview** from Start. It begins with a fresh profile and no Microsoft 365 token. Back up the profile before uninstalling: Windows can remove MSIX `LocalState` data. To import existing data, install but do not launch Preview, obtain its family using `Get-AppxPackage -Name GiddyGiddy.TimesheetAssistant.Preview`, and pass the new full `LocalState\TimesheetAssistant` path to the existing offline `import-data --destination` command. The source must be closed and the destination must not exist; nothing imports credentials automatically.
 
-The Preview was installed and launched on one machine, then upgraded from 0.1.0.2 to 0.1.0.3 with registry and MCP configuration preserved. Clean-machine installation, actual timesheet/credential preservation and uninstall behavior remain unverified. A future Store identity must come from Partner Center. Switching from this Preview publisher/identity to the trusted release is a separate installation and explicit data migration, not an in-place update.
+The Preview was installed and launched on one machine, then upgraded from 0.1.0.2 to 0.1.0.3 with registry and MCP configuration preserved, and later from 0.1.0.5 to 0.1.0.7 with saved settings and databases preserved. Window capture was checked in the installed package. Clean-machine installation, actual timesheet preservation and uninstall behavior remain unverified. A future Store identity must come from Partner Center. Switching from this Preview publisher/identity to the trusted release is a separate installation and explicit data migration, not an in-place update.
 
 ## Setup
 

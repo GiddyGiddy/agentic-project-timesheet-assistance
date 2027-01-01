@@ -43,6 +43,10 @@ try {
         $visual = $manifest.SelectSingleNode('/f:Package/f:Applications/f:Application/uap:VisualElements', $namespaces)
         if ($null -eq $visual) { throw 'MSIX visual elements are missing.' }
         $visual.SetAttribute('DisplayName', 'Timesheet Assistant')
+        $namespaces.AddNamespace('desktop', 'http://schemas.microsoft.com/appx/manifest/desktop/windows10')
+        $startup = $manifest.SelectSingleNode('//desktop:StartupTask', $namespaces)
+        if ($null -eq $startup) { throw 'MSIX startup task is missing.' }
+        $startup.SetAttribute('DisplayName', 'Timesheet Assistant')
         $packageName = 'TimesheetAssistant'
     }
     $manifest.Save((Join-Path $stage 'AppxManifest.xml'))

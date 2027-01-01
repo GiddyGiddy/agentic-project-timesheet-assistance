@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from config.settings import Settings
 from src.integrations import workiq_collector
 from src.integrations.mcp_client import MCPClient, parse_records
 from src.integrations.workiq_collector import IncompleteCollectionError, WorkIQCollector
@@ -207,7 +208,7 @@ async def test_client_routes_adapter_operations_and_disabled_send(tmp_path, monk
         "operations": {"events": {"server": "workiq", "adapter": "workiq_graph", "resource": "events"},
                        "send_review": {"server": "workiq", "disabled": True}},
     }), encoding="utf-8")
-    client = MCPClient(config)
+    client = MCPClient(config, settings=Settings(m365_source="workiq", _env_file=None))
 
     async def execute(server, tool, args, label, structured=False):
         assert (server, tool, label, structured) == ("workiq", "fetch", "events", True)

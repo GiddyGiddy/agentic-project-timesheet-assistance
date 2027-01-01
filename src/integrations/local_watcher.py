@@ -231,6 +231,7 @@ class ActivityWatcher:
         self.interval = interval
         self.supported = supported
         self.last_error: str | None = None
+        self.paused = False
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -266,12 +267,14 @@ class ActivityWatcher:
             if enabled or use_in_proposals or path.is_file():
                 with ActivityStore(path) as store:
                     store.set_preferences(**values)
+            self.paused = enabled and paused
             self._apply(enabled and not paused)
 
     def resume(self) -> None:
         """Continue capturing after a restart, if the user had turned it on."""
         with self._lock:
             preferences = self._preferences()
+            self.paused = preferences["enabled"] and preferences["paused"]
             self._apply(preferences["enabled"] and not preferences["paused"])
 
     def close(self) -> None:
