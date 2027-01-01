@@ -37,6 +37,7 @@ from src.integrations.activity_summary import day_bounds, summarize
 from src.integrations.excel_writer import template_for_layout
 from src.integrations.graph_collector import GraphCollector
 from src.integrations.local_watcher import APPLICATIONS, RETENTION_DAYS, ActivityWatcher
+from src.integrations.startup import open_startup_settings, set_startup, startup_status
 from src.main import checked_export, graph_action, load_registry, pending_workflows
 from src.integrations.mcp_client import MCPClient
 from src.integrations.workiq_auth import get_graph_auth, get_workiq_auth
@@ -65,6 +66,12 @@ class ActivityInput(BaseModel):
     enabled: bool
     paused: bool = False
     use_in_proposals: bool | None = None
+
+
+class StartupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 async def _limited_body(request: Request, maximum: int) -> bytes:
@@ -147,6 +154,7 @@ def create_app(
                 await scheduler.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.watcher = watcher  # The desktop launcher's tray icon shows its state.
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -462,6 +470,32 @@ def create_app(
     def delete_activity():
         watcher.delete()
         return {"deleted": True}
+
+    @app.get("/api/startup")
+    def read_startup():
+        return startup_status()
+
+    @app.put("/api/startup")
+    def update_startup(data: StartupInput):
+        try:
+            set_startup(data.enabled)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            LOGGER.error("Start with Windows could not be changed (%s)", type(exc).__name__)
+            raise HTTPException(500, "Windows did not allow the startup entry to be changed.") from exc
+        return startup_status()
+
+    @app.post("/api/startup/settings")
+    def show_startup_settings():
+        try:
+            open_startup_settings()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            LOGGER.error("Startup settings could not be opened (%s)", type(exc).__name__)
+            raise HTTPException(500, "Open Windows Settings > Apps > Startup yourself.") from exc
+        return {"opened": True}
 
     @app.get("/api/scheduler")
     async def scheduler_status():

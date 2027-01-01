@@ -458,6 +458,19 @@ async function refreshActivity() {
   $("#empty-activity").hidden = data.items.length > 0;
 }
 
+function renderStartup(data) {
+  $("#startup").hidden = data.mode === "unsupported";
+  const installed = data.mode === "package";
+  $("#startup-label").hidden = installed;
+  $("#startup-toggle").checked = Boolean(data.enabled);
+  $("#startup-settings").hidden = !installed;
+  const behaviour = "It then starts without opening this page. An icon in the notification area shows whether activity is being recorded.";
+  $("#startup-hint").textContent = installed
+    ? `To start with Windows, turn on Timesheet Assistant under Windows Settings > Apps > Startup. ${behaviour}`
+    : data.blocked ? "Windows has this startup entry switched off. Turn it on in Task Manager > Startup apps."
+      : behaviour;
+}
+
 async function setActivity(enabled, paused, useInProposals = null) {
   await api("/api/activity", {
     method: "PUT", body: JSON.stringify({enabled, paused, use_in_proposals: useInProposals}),
@@ -520,6 +533,21 @@ $("#activity-delete").addEventListener("click", handle(async () => {
   await api("/api/activity", {method: "DELETE"});
   await refreshActivity();
   notice("Captured activity deleted.");
+}));
+$("#startup-toggle").addEventListener("change", handle(async () => {
+  const box = $("#startup-toggle");
+  try {
+    renderStartup(await api("/api/startup", {method: "PUT", body: JSON.stringify({enabled: box.checked})}));
+  } catch (error) {
+    renderStartup(await api("/api/startup"));
+    throw error;
+  }
+  notice(box.checked ? "Timesheet Assistant will start with Windows." : "Timesheet Assistant will not start with Windows.");
+}));
+$("#startup-settings").addEventListener("click", handle(() => api("/api/startup/settings", {method: "POST"})));
+// The tray icon can pause or resume capture while this tab is in the background.
+window.addEventListener("focus", handle(async () => {
+  if (!exiting) renderActivityState(await api("/api/activity"));
 }));
 $("#activity-refresh").addEventListener("click", handle(refreshActivity));
 $("#activity-date").addEventListener("change", handle(refreshActivity));
@@ -643,6 +671,7 @@ async function initialize() {
     $("#git-authors").value = registry.git_authors.join(", ");
     renderExcel(registry.excel);
     renderActivityState(await api("/api/activity"));
+    renderStartup(await api("/api/startup"));
     if (setup.profile_setup && (!setup.profile_setup.services_configured || !setup.profile_setup.template_available)) {
       switchTab("settings");
     }

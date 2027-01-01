@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from config.settings import default_user_data_dir
 from config.user_settings import read_protected_file, write_protected_file
+from src.integrations.tray import TrayIcon, capture_state
 from src.web.app import HOST, PORT, create_app
 
 SESSION_FILE = "desktop-session.dpapi"
@@ -131,17 +132,51 @@ def _reopen_existing(root: Path, *, timeout: float = 30) -> None:
     raise RuntimeError("The running instance did not become ready. Wait for startup or shutdown to finish and try again.")
 
 
-async def _serve(listener: socket.socket, path: Path) -> None:
+def _call_dashboard(session: DesktopSession, method: str, path: str, payload: dict | None = None) -> None:
+    connection = http.client.HTTPConnection(HOST, session.port, timeout=10)
+    try:
+        connection.request(
+            method, path, body=None if payload is None else json.dumps(payload),
+            headers={
+                "X-Timesheet-Token": session.token.get_secret_value(),
+                "Content-Type": "application/json",
+            },
+        )
+        status = connection.getresponse().status
+    finally:
+        connection.close()
+    if status >= 300:
+        raise RuntimeError(f"The dashboard refused the request (HTTP {status})")
+
+
+def _tray_icon(watcher, session: DesktopSession, *, announce: bool) -> TrayIcon:
+    def set_paused(paused: bool) -> None:
+        _call_dashboard(session, "PUT", "/api/activity", {"enabled": True, "paused": paused})
+
+    return TrayIcon(
+        lambda: capture_state(watcher),
+        {
+            "open": lambda: _open_browser(session),
+            "pause": lambda: set_paused(True),
+            "resume": lambda: set_paused(False),
+            "exit": lambda: _call_dashboard(session, "POST", "/api/lifecycle"),
+        },
+        announce=announce,
+    )
+
+
+async def _serve(listener: socket.socket, path: Path, *, background: bool) -> None:
     session = DesktopSession(port=listener.getsockname()[1], token=SecretStr(secrets.token_urlsafe(32)))
 
     def request_shutdown() -> None:
         server.should_exit = True
 
+    app = create_app(session.token.get_secret_value(), port=session.port, on_shutdown=request_shutdown)
     server = uvicorn.Server(uvicorn.Config(
-        create_app(session.token.get_secret_value(), port=session.port, on_shutdown=request_shutdown),
-        host=HOST, port=session.port, access_log=False, log_config=None,
+        app, host=HOST, port=session.port, access_log=False, log_config=None,
     ))
     serving = asyncio.create_task(server.serve(sockets=[listener]))
+    tray = _tray_icon(app.state.watcher, session, announce=background)
     try:
         while not server.started:
             if serving.done():
@@ -151,14 +186,21 @@ async def _serve(listener: socket.socket, path: Path) -> None:
         write_protected_file(path, json.dumps({
             "port": session.port, "token": session.token.get_secret_value(),
         }).encode("utf-8"))
-        await asyncio.to_thread(_open_browser, session)
+        has_tray = await asyncio.to_thread(tray.start)
+        # Without the icon a sign-in start would be invisible, so show the dashboard instead.
+        if not background or not has_tray:
+            await asyncio.to_thread(_open_browser, session)
         await serving
     finally:
         server.should_exit = True
-        await serving
+        try:
+            await serving
+        finally:
+            await asyncio.to_thread(tray.stop)
 
 
-def run_desktop(*, data_dir: Path | None = None, port: int = PORT) -> None:
+def run_desktop(*, data_dir: Path | None = None, port: int = PORT, background: bool = False) -> None:
+    """background is the start-with-Windows mode: no browser, only the notification-area icon."""
     root = Path(data_dir or os.environ.get("TIMESHEET_DATA_DIR") or default_user_data_dir()).expanduser()
     if not root.is_absolute():
         raise ValueError("TIMESHEET_DATA_DIR must be an absolute path")
@@ -166,7 +208,8 @@ def run_desktop(*, data_dir: Path | None = None, port: int = PORT) -> None:
     os.environ["TIMESHEET_DATA_DIR"] = str(root)
     with _profile_lock(root) as acquired:
         if not acquired:
-            _reopen_existing(root)
+            if not background:
+                _reopen_existing(root)
             return
         path = root / "run" / SESSION_FILE
         path.unlink(missing_ok=True)
@@ -181,7 +224,7 @@ def run_desktop(*, data_dir: Path | None = None, port: int = PORT) -> None:
             listener.listen(128)
             listener.setblocking(False)
             try:
-                asyncio.run(_serve(listener, path))
+                asyncio.run(_serve(listener, path, background=background))
             finally:
                 path.unlink(missing_ok=True)
 
@@ -198,7 +241,7 @@ def _show_error(message: str) -> None:
 
 def main() -> None:
     try:
-        run_desktop()
+        run_desktop(background="--background" in sys.argv[1:])
     except (OSError, ValueError, RuntimeError) as exc:
         _show_error(str(exc))
         raise SystemExit(1) from None

@@ -140,7 +140,7 @@ async def test_stdio_mcp_tool_and_argument_mapping(tmp_path):
             "send_review": {"server": "test", "tool": "fail", "arguments": {}},
         },
     }), encoding="utf-8")
-    client = MCPClient(config)
+    client = MCPClient(config, settings=mcp_module.Settings(m365_source="workiq", _env_file=None))
     result = await client.call("events", {"date": "2026-11-15"})
     assert parse_records(result, "events") == [
         {"day": "2026-11-15"}, {"day": "2026-11-15-second"}

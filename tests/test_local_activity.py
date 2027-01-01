@@ -173,17 +173,28 @@ def test_local_work_is_opt_in_matched_and_excludes_meetings(tmp_path):
 
 def test_watcher_records_only_while_enabled_and_not_paused(tmp_path):
     path = tmp_path / "activity.db"
-    watcher = ActivityWatcher(
-        lambda: path, sample=lambda: Sample(0, CODE), interval=0.02, supported=True,
-    )
+    samples = []
+
+    def sample():
+        samples.append(1)
+        return Sample(0, CODE)
+
+    watcher = ActivityWatcher(lambda: path, sample=sample, interval=0.02, supported=True)
     watcher.resume()
     assert watcher.status()["enabled"] is False and not watcher.running and not path.exists()
     watcher.configure(enabled=True, paused=False)
-    time.sleep(0.2)
+    deadline = time.monotonic() + 10
+    while len(samples) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert watcher.running
     watcher.configure(enabled=True, paused=True)
     assert not watcher.running
-    assert len(watcher.spans(START - timedelta(days=3650), START + timedelta(days=3650))) == 1
+    everything = (START - timedelta(days=3650), START + timedelta(days=3650))
+    recorded = watcher.spans(*everything)
+    # A slow runner can split the session, so the number of rows is not fixed.
+    assert {(span.app, span.label) for span in recorded} == {CODE}
+    time.sleep(0.1)
+    assert watcher.spans(*everything) == recorded
     watcher.configure(enabled=True, paused=False)
     watcher.close()
     watcher.configure(enabled=True, paused=False)
