@@ -15,6 +15,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Work IQ data collection | Verified against a live Microsoft 365 test account: email, calendar and Teams chat collection produced a project-hour proposal that paused for human review. The test appointments were 60 and 45 minutes. |
 | Mapping, approval, SQLite and Excel export | Verified end to end on synthetic data in an isolated sandbox (see [Sample run](#sample-run)). |
 | Git commit signals | Local collection verified against a real repository and in the packaged build. GitHub and GitLab collection verified with real tokens; each matched the local clone. |
+| Activity capture | Off by default. Verified on one Windows machine with VS Code, including the packaged build; Word title parsing checked once. Other applications are tested with sample titles only. Not yet used in proposals. |
 | Real project registry | Not yet supplied; `config\projects_registry.json` holds an example project. |
 | Corporate Excel template | Not yet supplied; its coordinates are still to be configured. |
 | Teams review message | Disabled. Approval happens in the dashboard or CLI; **Teams replies are not processed**. |
@@ -51,6 +52,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 | Work IQ collector | `src\integrations\workiq_collector.py` | Reads email, calendar and chat data with time windows, size limits and completeness checks. |
 | Work IQ sign-in | `src\integrations\workiq_auth.py` | MSAL delegated browser sign-in; token in memory. |
 | Git signals | `src\integrations\git_signals.py` | Reads the day's commits from local clones and the GitHub and GitLab MCP servers. |
+| Activity capture | `src\integrations\local_watcher.py`, `activity_summary.py`, `src\database\activity.py` | Opt-in capture of folder and document names, stored locally and matched to projects. |
 | Excel writer | `src\integrations\excel_writer.py` | Creates a basic missing template, then fills a copy by project and day, preserving formulas and never overwriting existing files. |
 | Persistence | `src\database\` | SQLAlchemy models (`DailyEntry`, `ActivityAudit`) and repository. |
 
@@ -61,6 +63,7 @@ It is built with Python, LangGraph, FastAPI, SQLAlchemy/SQLite, MSAL, `langchain
 - **Project registry:** `config\projects_registry.json` is the ground truth for project codes, clients, email domains, Teams channel names, keywords and Git repositories, and holds the Excel layout.
 - **Monthly export:** approved entries are written to a new workbook copied from the template. If the template is missing, a basic one is generated from the configured layout and project codes. Existing formulas are preserved and existing workbooks are never overwritten. Unfinished daily workflows block the export.
 - **Scheduler:** optional in-process schedule for the daily proposal and the month-end export.
+- **Activity capture:** optional, off by default, local record of which [folders and documents](#activity-capture) you worked in. It does not yet affect proposals.
 
 ## Agentic AI
 
@@ -119,6 +122,18 @@ The two server definitions ship in `config\mcp_servers.json` marked `"optional":
 
 `config\projects_registry.json` is tracked by Git. To keep internal repository names out of commits, set `PROJECTS_REGISTRY_PATH` to an ignored file such as `data/projects_registry.local.json`.
 
+### Activity capture
+
+Windows only, and off until you select **Turn on** under **Activity capture** in the dashboard. While the application runs, it checks the active window every 5 seconds and records the folder or document name for VS Code, Visual Studio, PyCharm, IntelliJ IDEA, Rider, WebStorm, Word, Excel, PowerPoint, Acrobat and AutoCAD. A red **Recording activity** label shows when it is on.
+
+- **Not recorded:** titles of other applications are never read. No keystrokes, screenshots or web addresses. A title in an unexpected format is recorded as the application name only.
+- **Idle time:** after 5 minutes without keyboard or mouse input, recording stops and the idle time is removed.
+- **Projects:** a name is matched by **Folders and documents** (`workspaces`), then repository folder name, then keywords. If two projects match, it stays unassigned. Choosing a project in the captured-time table remembers the name.
+- **Storage:** `data\activity.db` (`ACTIVITY_DATABASE_PATH`), unencrypted, separate from the timesheet database and not copied by `import-data`. Records are deleted after 14 days, or at once with **Delete captured data**.
+- **Not used yet:** captured time appears in the dashboard only. It is not sent to Azure OpenAI or anywhere else, does not affect proposals, and meetings are not subtracted.
+- **Limits:** it records only while the application runs and does not start with Windows. Each switch of window is accurate to a few seconds. A customised VS Code `window.title` is not recognised. Reading without input for more than 5 minutes counts as idle.
+- **At work:** software that can monitor performance may need a works agreement (in Germany, §87(1) no. 6 BetrVG) and a data protection impact assessment. Opt-in and local storage do not settle this.
+
 ## Security and privacy
 
 - **Local only:** the dashboard binds to `127.0.0.1:8765`, checks the host and origin, and requires a per-start private token. It is not an authentication system for other users and must not be exposed through a proxy or public network.
@@ -126,7 +141,7 @@ The two server definitions ship in `config\mcp_servers.json` marked `"optional":
 - **Protection boundary:** DPAPI normally requires the original Windows account and computer. It does not isolate the key from other programs running as that account, or encrypt SQLite/workbooks. No Microsoft 365 sign-in tokens or unused client secrets are saved.
 - **Microsoft 365 tokens:** held in process memory and lost on restart. No client secret is used.
 - **Data sent to the model:** activity previews are sent to your Azure OpenAI deployment. For commits, only the project code, repository name, time and first line of the message (up to 200 characters) are sent; never code, diffs, file paths, message bodies or author addresses. Limit source data and retention in line with your organization's policies. Avoid confidential detail in summaries.
-- **Local retention:** approved entries, activity audit payloads and workflow checkpoints are stored in unencrypted SQLite files. Protect the working directory, backups and generated workbooks with OS access controls and encryption.
+- **Local retention:** approved entries, activity audit payloads, workflow checkpoints and any [captured activity](#activity-capture) are stored in unencrypted SQLite files. Protect the working directory, backups and generated workbooks with OS access controls and encryption.
 - **Least privilege:** the app only reads Microsoft 365 data. See [Known gaps](#known-gaps-and-follow-up-work) for the unused write permission it still requests.
 - **Billing:** Work IQ API calls consume Copilot Credits and the Azure OpenAI deployment is billed per token. Use spending limits during testing.
 
@@ -154,6 +169,7 @@ For repository development, copy `.env.example` to `.env` and fill in the values
 | `PROJECTS_REGISTRY_PATH` | Projects and Excel layout | `config/projects_registry.json` |
 | `TEMPLATE_PATH` | Read-only Excel template | `data/templates/timesheet_template.xlsx` |
 | `OUTPUT_DIR` | Generated workbooks | `output` |
+| `ACTIVITY_DATABASE_PATH` | Captured activity, created only when capture is turned on | `data/activity.db` |
 
 ### Installation preparation: per-user storage
 

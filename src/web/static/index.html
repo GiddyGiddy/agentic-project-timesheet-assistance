@@ -16,6 +16,7 @@
         <button class="nav-item active" data-tab="daily"><span>◷</span> Daily review</button>
         <button class="nav-item" data-tab="monthly"><span>▤</span> Monthly export</button>
         <button class="nav-item" data-tab="scheduler"><span>◴</span> Scheduler</button>
+        <button class="nav-item" data-tab="activity"><span>◉</span> Activity capture</button>
         <button class="nav-item" data-tab="projects"><span>▦</span> Projects</button>
         <button class="nav-item" data-tab="settings"><span>⚙</span> Setup &amp; integrations</button>
         <button id="exit-application" class="button secondary" type="button" hidden>Exit application</button>
@@ -23,11 +24,11 @@
       <div class="sidebar-note">
         <span class="status-dot"></span><strong>Local workspace</strong>
         <p>Single-user mode. Your entries stay unapproved until you confirm them.</p>
-        <p>Closing this tab does not stop the application or its scheduler.</p>
+        <p>Closing this tab does not stop the application, its scheduler or activity capture.</p>
       </div>
     </aside>
     <main>
-      <header class="topbar"><span>WORKSPACE / <span id="breadcrumb">DAILY REVIEW</span></span><span class="local-pill"><span class="status-dot"></span> Local mode</span></header>
+      <header class="topbar"><span>WORKSPACE / <span id="breadcrumb">DAILY REVIEW</span></span><span class="pills"><span id="recording-pill" class="local-pill recording-pill" hidden><span class="status-dot"></span> Recording activity</span><span class="local-pill"><span class="status-dot"></span> Local mode</span></span></header>
       <div class="content">
         <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
         <section id="daily" class="page">
@@ -81,6 +82,23 @@
             <div class="action-row"><button id="scheduler-start" class="button primary" disabled>Start scheduler</button><button id="scheduler-stop" class="button secondary" disabled>Stop scheduler</button><button id="scheduler-refresh" class="button secondary">Refresh status</button></div>
           </article>
           <div class="footnote"><strong>One scheduler at a time</strong><span>Do not run the CLI scheduler or another dashboard process at the same time.</span></div>
+        </section>
+
+        <section id="activity" class="page" hidden>
+          <div class="heading"><div><p class="eyebrow">DEEP WORK</p><h1>Activity capture</h1><p>See which folders and documents you worked in, stored only on this computer.</p></div><span class="heading-icon">◉</span></div>
+          <article class="card section-card">
+            <div class="section-title"><div><h2>Window capture</h2><p>Off unless you turn it on. Works only while this application is running.</p></div><span id="activity-badge" class="badge">OFF</span></div>
+            <p class="hint">Records the folder or document name of the active window in <span id="activity-apps"></span>. Titles of other applications are never read. No keystrokes, screenshots or web addresses are recorded.</p>
+            <p class="hint">Records are deleted after <span id="activity-retention">14</span> days. They are not used in proposals and are not sent anywhere. On a work computer, check that your employer allows this.</p>
+            <div class="action-row"><button id="activity-toggle" class="button primary" disabled>Turn on</button><button id="activity-pause" class="button secondary" disabled>Pause</button><button id="activity-delete" class="button secondary">Delete captured data</button></div>
+          </article>
+          <article class="card section-card">
+            <div class="section-title"><div><h2>Captured time</h2><p id="activity-total">Choose a date.</p></div></div>
+            <div class="action-row"><label class="date-field">Date<input id="activity-date" type="date" required></label><button id="activity-refresh" class="button secondary">Refresh</button></div>
+            <div class="divider"></div>
+            <div class="table-wrap"><table class="activity-table"><thead><tr><th>APPLICATION</th><th>FOLDER OR DOCUMENT</th><th>TIME</th><th>PROJECT</th></tr></thead><tbody id="activity-items"></tbody></table><div id="empty-activity" class="empty-state">Nothing captured for this date.</div></div>
+            <p class="hint">Choosing a project remembers that name for it. Items under one minute are not listed. Meetings are not subtracted yet.</p>
+          </article>
         </section>
 
         <section id="projects" class="page" hidden>

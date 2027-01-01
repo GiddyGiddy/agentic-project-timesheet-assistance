@@ -11,11 +11,12 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+from zoneinfo import ZoneInfo
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -32,7 +33,9 @@ from config.user_settings import (
 from src.agents.excel_agent import latest_monthly_output
 from src.database.repository import Repository
 from src.graph.state import Entry, Registry
+from src.integrations.activity_summary import day_bounds, summarize
 from src.integrations.excel_writer import template_for_layout
+from src.integrations.local_watcher import APPLICATIONS, RETENTION_DAYS, ActivityWatcher
 from src.main import checked_export, graph_action, load_registry, pending_workflows
 from src.integrations.mcp_client import MCPClient
 from src.integrations.workiq_auth import get_workiq_auth
@@ -53,6 +56,13 @@ class DailyInput(BaseModel):
 
 class SetupInput(UserConfiguration):
     clear_api_key: bool = False
+
+
+class ActivityInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    paused: bool = False
 
 
 async def _limited_body(request: Request, maximum: int) -> bytes:
@@ -108,6 +118,7 @@ def create_app(
 ) -> FastAPI:
     workflow_lock = asyncio.Lock()
     scheduler = DashboardScheduler(workflow_lock)
+    watcher = ActivityWatcher(lambda: Settings().activity_database_path)
     shutdown_task: asyncio.Task[None] | None = None
     shutdown_failed = False
 
@@ -121,8 +132,13 @@ def create_app(
     async def lifespan(app: FastAPI):
         initialize_user_storage(Settings())
         try:
+            watcher.resume()
+        except Exception as exc:
+            LOGGER.error("Activity capture could not resume (%s)", type(exc).__name__)
+        try:
             yield
         finally:
+            watcher.close()
             if shutdown_task is not None:
                 await shutdown_task
             else:
@@ -178,6 +194,7 @@ def create_app(
             raise HTTPException(405, "This server does not support application exit")
         if shutdown_task is None:
             async def drain_and_exit():
+                watcher.close()
                 await scheduler.close()
                 on_shutdown()
 
@@ -398,6 +415,32 @@ def create_app(
                 path, filename=path.name,
                 media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
+
+    @app.get("/api/activity")
+    def read_activity(day: date | None = None):
+        settings = Settings()
+        zone = ZoneInfo(settings.timezone)
+        day = day or datetime.now(zone).date()
+        registry = load_registry(settings.projects_registry_path)
+        return {
+            **watcher.status(),
+            "date": day.isoformat(),
+            "retention_days": RETENTION_DAYS,
+            "applications": sorted({name for name, _ in APPLICATIONS.values()}),
+            **summarize(watcher.spans(*day_bounds(day, zone)), registry, day, zone),
+        }
+
+    @app.put("/api/activity")
+    def update_activity(data: ActivityInput):
+        if data.enabled and not watcher.supported:
+            raise HTTPException(400, "Activity capture is available on Windows only")
+        watcher.configure(enabled=data.enabled, paused=data.paused)
+        return watcher.status()
+
+    @app.delete("/api/activity")
+    def delete_activity():
+        watcher.delete()
+        return {"deleted": True}
 
     @app.get("/api/scheduler")
     async def scheduler_status():

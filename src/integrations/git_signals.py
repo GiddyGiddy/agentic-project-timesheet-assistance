@@ -158,14 +158,19 @@ def _failure_reason(error: BaseException) -> str:
     return type(error).__name__
 
 
+def repository_label(repository: str) -> str:
+    """The folder or project name, without the host, owner or path."""
+    remote = REMOTE_REPOSITORY.fullmatch(repository)
+    if remote is None:
+        return PureWindowsPath(repository).name or repository
+    return remote["path"].rsplit("/", 1)[-1]
+
+
 async def _repository_commits(
     call: CallTool, repository: str, authors: list[str], since: datetime
 ) -> tuple[str, list[Commit]]:
     remote = REMOTE_REPOSITORY.fullmatch(repository)
-    if remote is None:
-        label = PureWindowsPath(repository).name or repository
-    else:
-        label = remote["path"].rsplit("/", 1)[-1]
+    label = repository_label(repository)
     try:
         if remote is None:
             return label, await asyncio.to_thread(_local_commits, repository, authors, since)

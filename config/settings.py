@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     projects_registry_path: Path = Path("config/projects_registry.json")
     template_path: Path = Path("data/templates/timesheet_template.xlsx")
     output_dir: Path = Path("output")
+    activity_database_path: Path = Path("data/activity.db")
 
     def __init__(self, **values: Any) -> None:
         data_dir = values.get("timesheet_data_dir", os.environ.get("TIMESHEET_DATA_DIR"))
@@ -94,6 +95,7 @@ class Settings(BaseSettings):
             "projects_registry_path": root / "config" / "projects_registry.json",
             "template_path": root / "data" / "templates" / "timesheet_template.xlsx",
             "output_dir": root / "output",
+            "activity_database_path": root / "data" / "activity.db",
         }
         for field, value in paths.items():
             if field not in self.model_fields_set:
